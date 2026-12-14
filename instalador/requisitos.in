@@ -1,0 +1,20 @@
+# Lo que lleva la versión instalada. `armar.py --librerias` lo convierte en requisitos.lock (versiones y huellas fijas).
+torch==2.11.0
+numpy
+safetensors
+einops
+soundfile
+soxr
+faster-whisper
+yt-dlp[default]
+deno                 # YouTube lo necesita para bajar los videos (en vez de instalar Node.js)
+msvc-runtime         # las DLL de Visual C++, por si la PC no las tiene
+imageio-ffmpeg
+httpx
+fastapi
+uvicorn[standard]
+qrcode[pil]
+cryptography
+PySide6_Addons
+pysdl2
+pysdl2-dll

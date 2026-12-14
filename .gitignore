@@ -1,0 +1,30 @@
+# Nada de lo que se usa al cantar: temas, modelos, ajustes, certificados
+library/
+models/
+tools/
+prueba/
+tls/
+config.json
+settings.json
+pantalla.json
+*.db
+*.db-*
+*.log
+
+# Claves y cosas de esta PC
+.env*
+*.pem
+*.key
+local.bat
+.claude/
+
+# Lo que se genera
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backup-*/
+motor/obj/
+instalador/armado/
+instalador/salida/
+instalador/python/

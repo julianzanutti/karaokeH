@@ -1,0 +1,48 @@
+# KaraokeH: decisiones y mediciones
+
+Medido en: i3-8100 (4 núcleos), 16 GB, RTX 3060, programa en un disco mecánico. Tema de 3:30.
+
+## De elegir a cantar
+
+| Etapa | 2.1 | 3.0 |
+|---|---|---|
+| Importar librerías (PC recién prendida) | 256 s | en segundo plano, después de abrir |
+| Audio de YouTube | 11 s, después del video | ~5 s, antes y en paralelo con el video |
+| Voz (BS-RoFormer) | 58 s + 17 s de carga | 40 s + 2 s; **alcanzan los primeros 28 s de tema** |
+| Batería, bajo, resto | 28 s | ~8 s, de fondo |
+| Coros | 28 s + 11 s de carga | ~16 s, de fondo |
+| Whisper | 16 s + 33 s de carga, siempre | solo si no hay letra en internet o hay dudas |
+| Alinear la letra | 2 s + 50 s de carga | 0,5 s + 1,3 s |
+| Notas | 14 s (pYIN) | 3 s |
+| **Hasta cantar** | **~3 min (10 min en frío)** | **15 a 23 s; sin letra en internet, ~1:50** |
+
+- La calidad de la separación es la misma: mismos pesos y superposición (la salida en 16 bits difiere −64 dB de la de 32).
+  Achicar la superposición de 4 s a 2 s ahorraba 30 % pero empeoraba el resultado: no se hace.
+- La voz se separa a ~5 veces tiempo real: `can_start` habilita el tema solo si la separación nunca queda atrás.
+- Audio en formato 234 (HLS): YouTube no le pone la espera de 5 s del 140. Con 6 pedazos a la vez y 5 s de paciencia.
+- ¿La letra de internet es la del tema? Lo dice la confianza de la alineación: correcta −0,1 a −1,4; de otro −1,6 a −5.
+
+## Por qué así
+
+- **Dos procesos**: la IA ocupa el procesador y Python no reparte bien; separada, la pantalla no se traba.
+- **Primero la pantalla, después la IA**: cargar PyTorch al abrir dejaba 36 s en negro; ahora abre en ~5 s.
+- **Motor en C++**: el sonido no puede esperar a Python. Retorno de 40–48 ms, 1,6 % de un núcleo con 4 voces afinadas.
+- **Celulares por WebSocket (PCM)**: más simple que WebRTC y la nota la mide el motor. 110–135 ms con la IA trabajando.
+- Los micrófonos se abren solo para preparar, cantar o probar.
+
+## Instalador y actualizaciones
+
+- **Instalador chico (25 MB)** y lo pesado se baja en cada PC: PyTorch depende de la placa (cu128 para GTX 16 y RTX, cu126
+  para GTX 900 y 1000, o sin placa) y GitHub no acepta archivos de más de 2 GB.
+- **En la carpeta del usuario**: no pide administrador, así que actualizar es correr el mismo instalador encima.
+- Librerías con versión y huella fijas (`requisitos.lock`): en todas las PC queda lo mismo que se probó. Si una versión
+  no cambia el lock, actualizar son 25 MB.
+- La actualización se comprueba con la huella SHA-256 que publica GitHub antes de ejecutarla.
+- yt-dlp va aparte porque YouTube cambia seguido: se renueva solo y se prueba antes de usarlo. Deno reemplaza a Node.
+
+## Falta
+
+
+- Linux / macOS: Qt, SDL y miniaudio andan igual; faltan compilar el motor y revisar lo específico de Windows
+  (íconos y letras: Segoe MDL2 y Bahnschrift).
+- Temas sin letra en internet: escuchar la letra de a tramos para no esperar a toda la separación.

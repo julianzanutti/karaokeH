@@ -1,0 +1,236 @@
+import QtQuick
+import QtQuick.Window
+
+Window {
+    id: ui
+    width: 1440; height: 810
+    minimumWidth: 960; minimumHeight: 540
+    color: Theme.ink
+    title: "KaraokeH"
+    property bool full: app.prefsMap.fullscreen && !windowed
+    visibility: full ? Window.FullScreen : Window.Maximized
+
+    Binding { target: Theme; property: "u"; value: Math.min(ui.width / 1920, ui.height / 1080) }
+    Binding { target: Theme; property: "lite"; value: !!app.prefsMap.lite_mode }
+    Binding { target: Theme; property: "calm"; value: app.prefsMap.animations === "reduced" }
+
+    readonly property var tabs: [["Songs", "Cantar"], ["Add", "Agregar"], ["Queue", "Cola"], ["Ranking", "Ranking"], ["Players", "Jugadores"], ["Settings", "Ajustes"]]
+    property string page: "Songs"
+    property var history: []
+    property int lastSong: -1
+    property color tint: Theme.accent
+    readonly property bool onStage: app.stageObj.active
+    readonly property bool top: tabs.some(t => t[0] === page)
+
+    // ---------------------------------------------------------------- ir de una pantalla a otra
+    function go(name, params, replace) {
+        if (loader.item && loader.item.closed) loader.item.closed()
+        if (!replace && loader.item && page !== name && !tabs.some(t => t[0] === name)) history = history.concat([[page, loader.item.params]])
+        else if (tabs.some(t => t[0] === name)) history = []
+        page = name
+        loader.setSource(name + ".qml", { params: params || {} })
+    }
+    function back() {
+        if (history.length) {
+            const h = history[history.length - 1]
+            history = history.slice(0, -1)
+            app.sfx("back")
+            if (loader.item.closed) loader.item.closed()
+            page = h[0]
+            loader.setSource(h[0] + ".qml", { params: h[1] || {} })
+        } else if (page !== "Songs") { app.sfx("back"); go("Songs") }
+        else dialog("Confirm", { heading: "¿Salir de KaraokeH?", text: "La cola y el ranking de esta noche quedan guardados.", yes: "Salir", reply: v => { if (v) ui.close() } })
+    }
+    function shift(d) {
+        const i = tabs.findIndex(t => t[0] === page)
+        if (i < 0) return
+        app.sfx("open")
+        go(tabs[(i + d + tabs.length) % tabs.length][0])
+    }
+    function dialog(file, props) {
+        const c = Qt.createComponent(file + ".qml")
+        if (c.status === Component.Error) { console.warn(c.errorString()); return null }
+        return c.createObject(layer, props || {})
+    }
+    function keyboard(field) { dialog("Osk", { field: field }) }
+    function ask(heading, text, yes, danger, fn) { dialog("Confirm", { heading: heading, text: text, yes: yes, danger: danger, reply: v => { if (v) fn() } }) }
+    function songMenu(sid) { if (sid > 0) dialog("SongMenu", { sid: sid }) }
+    function sing(sid) {
+        const s = app.songs.rowOf(sid) >= 0
+        if (s) go("Lobby", { sid: sid })
+    }
+
+    // ---------------------------------------------------------------- teclado y mando: todo pasa por acá
+    function act(a) {
+        const s = Nav.scope()
+        if (s && s.input && s.input(a)) return
+        if (a === "up" || a === "down" || a === "left" || a === "right") Nav.move(a)
+        else if (a === "ok") Nav.ok()
+        else if (a === "back") back()
+        else if ((a === "lb" || a === "rb") && top && s === loader.item) shift(a === "rb" ? 1 : -1)
+    }
+    Connections {
+        target: app
+        function onAction(a) { Nav.pad = true; if (Nav.keys) Nav.keys.forceActiveFocus(); ui.act(a) }
+        function onToasted(t) { toasts.add(t) }
+    }
+    readonly property var keymap: ({ [Qt.Key_Up]: "up", [Qt.Key_Down]: "down", [Qt.Key_Left]: "left", [Qt.Key_Right]: "right",
+        [Qt.Key_Return]: "ok", [Qt.Key_Enter]: "ok", [Qt.Key_Escape]: "back", [Qt.Key_Backspace]: "back", [Qt.Key_PageUp]: "lb", [Qt.Key_PageDown]: "rb",
+        [Qt.Key_Home]: "lt", [Qt.Key_End]: "rt", [Qt.Key_Space]: "start", [Qt.Key_F2]: "y", [Qt.Key_F3]: "x" })
+    Item {
+        id: keys
+        focus: true
+        anchors.fill: parent
+        Component.onCompleted: Nav.keys = keys
+        Keys.onPressed: e => {
+            Nav.pad = false
+            e.accepted = true
+            if (e.key === Qt.Key_F11) { app.setPref("fullscreen", !app.prefsMap.fullscreen); return }
+            const a = ui.keymap[e.key]
+            if (a) { if (!e.isAutoRepeat || a !== "ok") ui.act(a); return }
+            const s = Nav.scope()
+            if (s && s.letter && e.text && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier))) s.letter(e.text)
+        }
+
+        Backdrop {
+            id: bg
+            anchors.fill: parent
+            running: app.prefsMap.bg_animated && !Theme.lite && !ui.onStage && ui.active
+            visible: !ui.onStage
+            tintA: ui.tint
+            tintB: Qt.hsva((ui.tint.hsvHue + 0.72) % 1, 0.7, 0.9, 1)
+        }
+        Loader {
+            id: loader
+            anchors { fill: parent; topMargin: bar.height }
+            visible: !ui.onStage
+            opacity: 0
+            onLoaded: {
+                Nav.scopes = [item].concat(Nav.scopes.filter(x => x && x !== item && x.parent === layer))
+                Nav.current = null
+                item.opened()
+                fadeIn.restart()
+                Qt.callLater(Nav.ensure)
+            }
+            NumberAnimation { id: fadeIn; target: loader; property: "opacity"; from: 0; to: 1; duration: Theme.mid }
+        }
+
+        // ------------------------------------------------------------ barra de arriba
+        Item {
+            id: bar
+            visible: !ui.onStage
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
+            height: Theme.px(112)
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.px(14)
+                T { text: "Karaoke"; title: true; size: 38; anchors.verticalCenter: parent.verticalCenter }
+                Rectangle { width: h.width + Theme.px(20); height: Theme.px(48); radius: Theme.px(10); color: Theme.accent; rotation: -6; anchors.verticalCenter: parent.verticalCenter; T { id: h; anchors.centerIn: parent; text: "H"; title: true; size: 38 } }
+                Rectangle {
+                    visible: app.newsObj.found; anchors.verticalCenter: parent.verticalCenter
+                    width: nue.implicitWidth + Theme.px(32); height: Theme.px(46); radius: height / 2; color: nh.hovered ? Theme.text : Theme.accent
+                    T { id: nue; anchors.centerIn: parent; text: "Actualizar"; size: 21; color: nh.hovered ? Theme.ink : "white" }
+                    HoverHandler { id: nh; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: app.newsObj.press() }
+                }
+            }
+            Row {
+                anchors.centerIn: parent
+                spacing: Theme.px(6)
+                PadKey { action: "lb"; size: 20; anchors.verticalCenter: parent.verticalCenter; opacity: ui.top ? 1 : 0.2 }
+                Item { width: Theme.px(10); height: 1 }
+                Repeater {
+                    model: ui.tabs
+                    Item {
+                        required property var modelData
+                        readonly property bool on: ui.page === modelData[0] || (!ui.top && modelData[0] === "Songs")
+                        readonly property int badge: modelData[0] === "Queue" ? app.roomMap.queue.length : modelData[0] === "Add" ? app.preparing.length : 0
+                        width: lbl.implicitWidth + Theme.px(44); height: Theme.px(60)
+                        Rectangle { anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter } width: parent.on ? parent.width - Theme.px(44) : 0; height: Theme.px(5); radius: 3; color: Theme.accent; Behavior on width { NumberAnimation { duration: Theme.mid; easing.type: Easing.OutCubic } } }
+                        T { id: lbl; anchors.centerIn: parent; text: modelData[1]; title: true; size: 28; color: parent.on || hh.hovered ? Theme.text : Theme.soft }
+                        Rectangle { visible: parent.badge > 0; anchors { left: lbl.right; leftMargin: Theme.px(2); top: lbl.top; topMargin: -Theme.px(6) } width: Math.max(height, bt.implicitWidth + Theme.px(12)); height: Theme.px(28); radius: height / 2; color: Theme.gold; T { id: bt; anchors.centerIn: parent; text: parent.parent.badge; title: true; size: 19; color: Theme.ink } }
+                        HoverHandler { id: hh; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: { app.sfx("open"); ui.go(modelData[0]) } }
+                    }
+                }
+                Item { width: Theme.px(10); height: 1 }
+                PadKey { action: "rb"; size: 20; anchors.verticalCenter: parent.verticalCenter; opacity: ui.top ? 1 : 0.2 }
+            }
+            Row {
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                spacing: Theme.px(20)
+                Rectangle {
+                    width: cel.implicitWidth + Theme.px(40); height: Theme.px(54); radius: height / 2; color: ch.hovered ? Theme.text : Theme.raised
+                    Row { id: cel; anchors.centerIn: parent; spacing: Theme.px(10)
+                        Icon { code: 0xE8EA; size: 22; color: ch.hovered ? Theme.ink : Theme.text; anchors.verticalCenter: parent.verticalCenter }
+                        T { text: app.roomMap.phones.length ? app.roomMap.phones.join(", ") : "Sumar celular"; size: 23; color: ch.hovered ? Theme.ink : Theme.text; width: Math.min(implicitWidth, Theme.px(260)); anchors.verticalCenter: parent.verticalCenter } }
+                    HoverHandler { id: ch; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: ui.dialog("Phones") }
+                }
+                T { id: clock; title: true; size: 28; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter
+                    function tick() { text = new Date().toLocaleTimeString(Qt.locale("es_AR"), "HH:mm") }
+                    Component.onCompleted: tick(); Timer { interval: 5000; running: true; repeat: true; onTriggered: clock.tick() } }
+            }
+        }
+
+        StageView { id: stageView; anchors.fill: parent; visible: ui.onStage }
+        Item { id: layer; anchors.fill: parent } // ventanas
+
+        // ------------------------------------------------------------ avisos
+        Column {
+            id: toasts
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(110) }
+            spacing: Theme.px(12)
+            function add(t) { if (children.length > 4) return; toastC.createObject(toasts, { text: t }) }
+            Component {
+                id: toastC
+                Rectangle {
+                    id: to
+                    property string text
+                    anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
+                    width: Math.min(tt.implicitWidth + Theme.px(64), Theme.px(1300)); height: tt.implicitHeight + Theme.px(34); radius: Theme.px(24); color: "#f2ffffff"
+                    T { id: tt; anchors.centerIn: parent; width: Math.min(implicitWidth, Theme.px(1230)); text: to.text; size: 26; color: Theme.ink; wrapMode: Text.Wrap }
+                    SequentialAnimation on opacity { NumberAnimation { from: 0; to: 1; duration: 160 } PauseAnimation { duration: 2600 + to.text.length * 25 } NumberAnimation { to: 0; duration: 260 } ScriptAction { script: to.destroy() } }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ mientras arranca el cerebro
+        Rectangle {
+            anchors.fill: parent; color: Theme.ink; visible: opacity > 0; opacity: app.online ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 400 } }
+            MouseArea { anchors.fill: parent; enabled: parent.visible; hoverEnabled: true }
+            Column {
+                anchors.centerIn: parent; spacing: Theme.px(34)
+                Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: Theme.px(22)
+                    T { text: "Karaoke"; title: true; size: 110 }
+                    Rectangle { width: Theme.px(120); height: Theme.px(128); radius: Theme.px(22); color: Theme.accent; rotation: -6; T { anchors.centerIn: parent; text: "H"; title: true; size: 110 } } }
+                Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: Theme.px(420); height: Theme.px(8); radius: 4; color: Theme.raised; clip: true
+                    Rectangle { width: parent.width * 0.35; height: parent.height; radius: 4; color: Theme.accent; SequentialAnimation on x { loops: Animation.Infinite; running: !app.online; NumberAnimation { from: -Theme.px(150); to: Theme.px(420); duration: 1100; easing.type: Easing.InOutQuad } } } }
+                T { anchors.horizontalCenter: parent.horizontalCenter; text: app.songTotal ? "Reconectando…" : "Preparando la noche…"; size: 28; color: Theme.soft }
+            }
+        }
+    }
+    DropArea {
+        anchors.fill: parent
+        onEntered: d => d.accepted = d.hasUrls && !ui.onStage
+        onDropped: d => { app.importFiles(d.urls); ui.go("Add") }
+        Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: "#cc0b0711"; border.width: Theme.px(8); border.color: Theme.accent; T { anchors.centerIn: parent; text: "Soltá los temas acá"; title: true; size: 64 } }
+    }
+    Connections {
+        target: app.newsObj
+        function onAsk(heading, text) { ui.ask(heading, text, "Actualizar", false, () => app.newsObj.install()) }
+        function onQuit() { ui.close() }
+    }
+    Connections {
+        target: app.stageObj
+        function onFinished(data) {
+            if (data.results.length && app.prefsMap.results_screen) ui.go("Results", data, true)
+            else if (app.roomMap.queue.length) app.nextInQueue()
+            else if (ui.page === "Lobby" || ui.page === "Results") ui.go("Songs")
+            Qt.callLater(Nav.ensure)
+        }
+        function onClosed() { if (ui.page === "Results") ui.go("Songs"); Qt.callLater(Nav.ensure) }
+    }
+    Component.onCompleted: { go(firstPage || "Songs"); requestActivate() }
+}

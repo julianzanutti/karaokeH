@@ -1,0 +1,108 @@
+"""Configuración: rutas, puerto y opciones. Se puede cambiar con variables de entorno o con config.json."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def home() -> Path:
+    """Dónde van los temas y los modelos. Instalado en Archivos de programa (archivo "instalado" al lado) no se puede
+    escribir ahí: van a la carpeta del usuario."""
+    if (ROOT / "instalado").exists():
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share"
+        return Path(base) / "KaraokeH"
+    return ROOT
+
+
+@dataclass
+class Settings:
+    data_dir: Path = field(default_factory=lambda: home() / "library")
+    models_dir: Path = field(default_factory=lambda: home() / "models")
+    host: str = "0.0.0.0"
+    port: int = 8765
+    mic_port: int = 8767  # https, para usar los celulares como micrófono
+    # "alta": RoFormer para la voz + HTDemucs para batería/bajo/otros (~65 s por tema en una RTX 3060).
+    # "rapida": solo HTDemucs (~15 s, se escucha más voz residual).
+    separation: str = "alta"
+    vocal_model: str = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+    stems_model: str = "htdemucs.yaml"
+    backing_model: str = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
+    whisper_model: str = "large-v3"  # reconoce mejor el canto que turbo (medido)
+    max_height: int = 1080
+    device: str = "auto"  # auto | cuda | cpu
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "karaoke.db"
+
+    def song_dir(self, song_id: int) -> Path:
+        return self.data_dir / "songs" / f"{song_id:05d}"
+
+    def ensure_dirs(self) -> None:
+        (self.data_dir / "songs").mkdir(parents=True, exist_ok=True)
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+
+
+def load_settings() -> Settings:
+    s = Settings()
+    cfg = home() / "config.json"
+    if cfg.exists():
+        for k, v in json.loads(cfg.read_text(encoding="utf-8")).items():
+            if hasattr(s, k):
+                setattr(s, k, Path(v) if k.endswith("_dir") else v)
+    for k in asdict(s):
+        env = os.environ.get(f"KARAOKE_{k.upper()}")
+        if env is not None:
+            cur = getattr(s, k)
+            setattr(s, k, Path(env) if isinstance(cur, Path) else type(cur)(env))
+    return s
+
+
+def ffmpeg_exe() -> str:
+    """ffmpeg del sistema o, si no hay, el que trae imageio-ffmpeg copiado como tools/ffmpeg(.exe) y puesto en
+    el PATH (audio-separator y pydub lo buscan por nombre)."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    import imageio_ffmpeg
+
+    src = Path(imageio_ffmpeg.get_ffmpeg_exe())
+    tools = home() / "tools"
+    dst = tools / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    if not dst.exists():
+        tools.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
+    return str(dst)
+
+
+def cuda_available() -> bool:
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def prepare_cuda_dlls() -> None:
+    """En Windows, faster-whisper (CTranslate2) usa las DLL de CUDA que trae PyTorch."""
+    if os.name != "nt":
+        return
+    try:
+        import torch
+
+        lib = Path(torch.__file__).parent / "lib"
+        if lib.exists():
+            os.add_dll_directory(str(lib))
+            os.environ["PATH"] = str(lib) + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
+settings = load_settings()

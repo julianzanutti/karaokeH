@@ -1,0 +1,566 @@
+"""El escenario: carga el tema, lo hace sonar, escucha a los que cantan y lleva el puntaje.
+
+La pantalla (QML) llama a frame() en cada cuadro y dibuja lo que sale por las propiedades y las señales.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+
+from . import juego as J
+from .microfonos import LAG, parse
+
+log = logging.getLogger("karaoke.escenario")
+
+
+class Loader(QObject):
+    """Deja las pistas de un tema en el motor. Si el tema todavía se está separando, usa las provisorias y después las
+    cambia por las definitivas sin cortar."""
+
+    progress = Signal(float, str)
+
+    def __init__(self, app: Any):
+        super().__init__(app)
+        self.app = app
+        self.key: tuple | None = None  # (tema, tono, velocidad) que está cargado o cargando
+        self.state = "idle"  # idle | loading | ready | error
+        self.live = False  # suena con pistas provisorias
+        self.error = ""
+        self._keep = False
+        self._cb: list[Callable[[str], None]] = []
+        self._timer = QTimer(self)
+        self._timer.setInterval(25)
+        self._timer.timeout.connect(self._poll)
+
+    def load(self, song: dict, key: int, tempo: float, done: Callable[[str], None] | None = None) -> None:
+        """done("") cuando está listo, done("motivo") si no se pudo."""
+        want = (song["id"], key, tempo)
+        if self.key == want and self.state in ("ready", "loading"):
+            if done:
+                done("") if self.state == "ready" else self._cb.append(done)
+            return
+        self.cancel()
+        self.key, self.state, self.live, self._keep = want, "loading", False, False
+        self._cb = [done] if done else []
+        self.progress.emit(0.02, "Abriendo el tema")
+        if key or tempo != 1:
+            self.progress.emit(0.05, "Cambiando el tono" if key else "Cambiando la velocidad")
+            self.app.api("POST", f"/api/songs/{song['id']}/variant", {"key": key, "tempo": tempo},
+                         lambda v: self._variant(want, v), lambda e: self._fail(want, e))
+        else:
+            QTimer.singleShot(0, lambda: self._plain(want, self.app.files(song["id"])))
+
+    def _variant(self, want: tuple, v: dict) -> None:
+        if self.key == want:
+            self._go(Path(self.app.song_folder(want[0])) / v["dir"], v["stems"], want[2])
+
+    def _plain(self, want: tuple, d: dict) -> None:
+        if self.key != want:
+            return
+        have, folder = set(d["stems"]), Path(d["folder"])
+        if "vocals" in have and have & {"drums", "instrumental"}:
+            self._go(folder / "stems", d["stems"], 1.0)
+            self.live = "drums" not in have
+        elif d.get("live_seconds"):
+            self.live = True
+            self.app.motor.follow(folder / "live", float(d["live_seconds"]))
+            self._timer.start()
+        else:
+            self._fail(want, "El tema todavía no está listo")
+
+    def _go(self, folder: Path, stems: list[str], rate: float) -> None:
+        m = self.app.motor
+        m.load(folder, m.pick(stems), rate)
+        self._timer.start()
+
+    def _poll(self) -> None:
+        st, p = self.app.motor.load_state()
+        if st == 0:
+            self.progress.emit(0.1 + 0.9 * p, "Cargando las pistas")
+        elif st == 1:
+            self._timer.stop()
+            self.app.motor.use(keep=self._keep)
+            self._keep = False
+            self.state = "ready"
+            self.progress.emit(1.0, "")
+            self._finish("")
+        else:
+            self._timer.stop()
+            if self._keep:  # falló el cambio en caliente: sigue con las provisorias
+                self._keep = False
+                return
+            self._fail(self.key, "No se pudieron leer las pistas del tema")
+
+    def _fail(self, want: tuple | None, text: str) -> None:
+        if self.key == want:
+            self._timer.stop()
+            self.key, self.state, self.error = None, "error", text
+            self.progress.emit(0.0, text)
+            self._finish(text)
+
+    def _finish(self, text: str) -> None:
+        cbs, self._cb = self._cb, []
+        for cb in cbs:
+            cb(text)
+
+    def song_changed(self, song: dict) -> None:
+        """Terminó de separarse el tema que está sonando con pistas provisorias: se cambian por las definitivas."""
+        if not self.live or self.state != "ready" or not self.key or self.key[0] != song["id"] or not song.get("done"):
+            return
+        self.live = False
+
+        d = self.app.files(song["id"])
+        if "drums" in d["stems"]:
+            self._keep = True
+            self._go(Path(d["folder"]) / "stems", d["stems"], 1.0)
+
+    def cancel(self) -> None:
+        self._timer.stop()
+        if self.state == "loading":
+            self.app.motor.k.ke_cancel_load()
+            self._finish("cancelado")
+        self.key, self.state, self.live = None, "idle", False
+
+    def release(self) -> None:
+        self.cancel()
+        self.app.motor.unload()
+
+
+class Stage(QObject):
+    changed = Signal()  # cambió algo general (tema, estado, mezcla)
+    tChanged = Signal()
+    lineChanged = Signal()
+    linesChanged = Signal()
+    scoresChanged = Signal()
+    feed = Signal(int, float, float, int, float, bool)  # carril, altura 0..1 (-1 = calla), acierto, jugador, momento, dorada
+    rated = Signal(int, str, str, int)  # jugador, clave, cartel, combo
+    turn = Signal("QVariant")  # {"names", "avatar", "color", "joint"}
+    count = Signal(int)  # cuenta regresiva del comienzo: 3, 2, 1, 0
+    finished = Signal("QVariant")
+    closed = Signal()
+    syncVideo = Signal(float, bool)  # momento del tema, ¿está sonando?
+
+    def __init__(self, app: Any):
+        super().__init__(app)
+        self.app = app
+        self.state = "off"  # off | loading | count | playing | paused
+        self.item: dict | None = None
+        self.song: dict = {}
+        self.setup: dict = {}
+        self.players: list[dict] = []
+        self.lines: list[dict] = []
+        self.own: list[list[int]] = []
+        self.perf: J.Performance | None = None
+        self.pitch: dict | None = None
+        self.lanes: list[dict] = []
+        self.scoring = False
+        self.offset = 0.0
+        self.msg = ""
+        self.load_p = 0.0
+        self._t = 0.0
+        self._line = -1
+        self._scores: list[int] = []
+        self._open: set[int] = set()
+        self._told: Any = None
+        self._sent = -2
+        self._last = 0.0
+        self._rev = -1
+        self._gold_t = 0.0
+        self._video = ""
+        self._lo, self._hi = 50.0, 74.0
+        self._finishing = False
+        self.last_qid = -1
+        self.end = 0.0
+        self.best_before = 0
+        self._count_timer = QTimer(self)
+        self._count_timer.setSingleShot(True)
+        self._count_timer.timeout.connect(self._count_step)
+        self._count_n = 0
+        self._offset_timer = QTimer(self)
+        self._offset_timer.setSingleShot(True)
+        self._offset_timer.setInterval(1000)
+        self._offset_timer.timeout.connect(self._save_offset)
+        app.loader.progress.connect(self._loading)
+
+    # ---- propiedades para la pantalla ----
+    active = Property(bool, lambda s: s.state != "off", notify=changed)
+    status = Property(str, lambda s: s.state, notify=changed)
+    message = Property(str, lambda s: s.msg, notify=changed)
+    loadProgress = Property(float, lambda s: s.load_p, notify=changed)
+    songInfo = Property("QVariant", lambda s: s.song, notify=changed)
+    setupInfo = Property("QVariant", lambda s: s.setup, notify=changed)
+    playerList = Property("QVariant", lambda s: s.players, notify=changed)
+    laneList = Property("QVariant", lambda s: s.lanes, notify=changed)
+    scoringOn = Property(bool, lambda s: s.scoring, notify=changed)
+    lyricsOffset = Property(float, lambda s: s.offset, notify=changed)
+    video = Property(str, lambda s: s._video, notify=changed)
+    duration = Property(float, lambda s: s.app.motor.duration, notify=changed)
+    t = Property(float, lambda s: s._t, notify=tChanged)
+    line = Property(int, lambda s: s._line, notify=lineChanged)
+    lineList = Property("QVariant", lambda s: s.lines, notify=linesChanged)
+    scores = Property("QVariant", lambda s: s._scores, notify=scoresChanged)
+
+    @Property("QVariant", notify=linesChanged)
+    def bars(self) -> dict:
+        """Barras de notas con la altura ya calculada (0 abajo, 1 arriba)."""
+        segs = self.perf.segs if self.perf else []
+        key, lo, hi = self.setup.get("key", 0), self._lo, self._hi
+        return {"size": 1 / (hi - lo), "segs": [
+            {"t0": s["t0"], "t1": s["t1"], "y": max(0.0, min(1.0, (s["m"] + key - lo) / (hi - lo))), "gold": s["gold"],
+             "own": self.own[s["line"]] if s["line"] >= 0 else list(range(len(self.players)))} for s in segs]}
+
+    @property
+    def multi(self) -> bool:
+        return self.setup.get("mode") in ("duo", "relay")
+
+    def _set(self, state: str, msg: str = "") -> None:
+        self.state, self.msg = state, msg
+        self.changed.emit()
+
+    def _loading(self, p: float, msg: str) -> None:
+        if self.state == "loading":
+            self.load_p = p
+            if msg:
+                self.msg = msg
+            self.changed.emit()
+
+    # ---- empezar ----
+    def start(self, item: dict) -> None:
+        app = self.app
+        app.preview_stop()
+        self.item, self.song = item, item["song"]
+        self.last_qid = item["qid"]
+        self.setup = setup = item.get("setup") or app.lobby.setup_for(item)
+        self.players = []
+        for k, sl in enumerate(setup["slots"]):
+            p = app.player(sl.get("player_id"))
+            src = sl.get("source") or "none"
+            self.players.append({
+                "id": p["id"] if p else None, "name": p["name"] if p else
+                (f"Jugador {k + 1}" if len(setup["slots"]) > 1 else "Invitado"), "avatar": p["avatar"] if p else "👤",
+                "color": J.SLOT_COLORS[k], "difficulty": sl.get("difficulty", "normal"), "source": src,
+                "nomic": src == "none"})
+        self.lines, self.perf, self.lanes, self._scores, self._video = [], None, [], [], ""
+        self.load_p = 0.0
+        self._line, self._t = -1, 0.0
+        self.linesChanged.emit()
+        self._set("loading", "Abriendo el tema")
+        token = item
+        app.detail(self.song["id"], lambda d: self._detail(token, d), fresh=True)
+
+    def _detail(self, token: dict, d: dict) -> None:
+        if self.item is not token:
+            return
+        self._apply(d)
+        self.app.loader.load(self.song, int(self.setup.get("key", 0)), float(self.setup.get("tempo", 1)),
+                             lambda e: self._loaded(token, e))
+
+    def _apply(self, d: dict) -> None:
+        """Letra y notas (al empezar, y de nuevo si llegan las definitivas mientras se canta)."""
+        s, pr = self.setup, self.app.prefs
+        self.song = self.app.songs_by_id.get(self.song["id"], self.song)
+        self._rev = self.song.get("rev", 0)
+        self.lines, self.pitch = d["lines"], d["pitch"]
+        saved = [ln.get("part") or "a" for ln in self.lines] if s.get("split", "auto") == "auto" and d["duet"] else None
+        self.own = J.owners(self.lines, s["mode"], len(self.players), saved, s.get("relay", "stanza"), self.pitch,
+                            "stanza" if s.get("split", "auto") == "auto" else s["split"])
+        mics = any(not p["nomic"] for p in self.players)
+        self.scoring = bool(pr["scoring"] and self.pitch and mics)
+        if self.pitch:
+            if self.perf:
+                self.perf.update(self.lines, self.pitch, self.own)
+            else:
+                self.perf = J.Performance(self.lines, self.pitch, self.players, self.own, int(s.get("key", 0)),
+                                          pr["golden_notes"])
+            self._lo, self._hi = J.lane_range(self.perf.segs, int(s.get("key", 0)))
+        by_src: dict[str, list[int]] = {}
+        for k, p in enumerate(self.players):
+            if not p["nomic"]:
+                by_src.setdefault(p["source"], []).append(k)
+        self.lanes = [{"players": v} for v in by_src.values()] if self.pitch else []
+        out = []
+        for ln, own in zip(self.lines, self.own):
+            joint = len(own) > 1
+            out.append({**ln, "own": own, "color": J.JOINT if self.multi and joint else
+                        self.players[own[0]]["color"] if own and (self.multi or len(self.players) == 1) else "",
+                        "who": "" if not self.multi else "Todos" if len(own) == len(self.players) and joint else
+                        " + ".join(self.players[k]["name"] for k in own)})
+        self.lines = out
+        self.app.motor.fx(pr["noise_gate"], pr["autotune"], J.scale_of(self.pitch, int(s.get("key", 0))))
+        self.linesChanged.emit()
+
+    def _loaded(self, token: dict, err: str) -> None:
+        if self.item is not token or err == "cancelado":
+            return
+        if err:
+            self._set("loading", err)
+            self.app.sfx("error")
+            QTimer.singleShot(2600, lambda: self.quit() if self.item is token else None)
+            return
+        s, app = self.setup, self.app
+        song = app.songs_by_id.get(self.song["id"], self.song)
+        self.offset = float(song.get("lyrics_offset") or 0)
+        self.end = float((song.get("options") or {}).get("end") or 0)
+        self._open, self._told, self._sent, self._finishing = set(), None, -2, False
+        self._scores = [0] * len(self.players)
+        self.best_before = int(song.get("best_score") or 0)
+        guide = float(s.get("guide", app.prefs["guide_default"]))
+        app.set_mix({**J.preset_mix(s.get("preset", "karaoke"), guide), "preset": s.get("preset", "karaoke")})
+        app.mics.use([p["source"] for p in self.players])
+        app.motor.k.ke_guard(int(app.prefs["anti_feedback"]), 1)
+        app.apply_voice()
+        app.motor.seek(float(s.get("start") or 0))
+        self._refresh_video()
+        app.pads.light(self.players[0]["color"])
+        self._notify_phones({"ev": "start", "song": song.get("track") or song.get("title")})
+        self._count_n = 3
+        self._set("count")
+        self.scoresChanged.emit()
+        self._count_step()
+
+    def _refresh_video(self) -> None:
+        song = self.app.songs_by_id.get(self.song["id"], self.song)
+        show = self.app.prefs["show_video"] and self.setup.get("video", True)
+        folder = Path(self.app.song_folder(song["id"]))
+        f = next((p for p in sorted(folder.glob("video.*")) if p.suffix in (".mp4", ".webm", ".mkv", ".mov")), None)
+        self._video = QUrl.fromLocalFile(str(f)).toString() if show and f else ""
+
+    def _count_step(self) -> None:
+        if self.state != "count":
+            return
+        self.count.emit(self._count_n)
+        self.app.sfx("count" if self._count_n else "go")
+        if self._count_n:
+            self._count_n -= 1
+            self._count_timer.start(620)
+            return
+        self.app.motor.play()
+        self._last = time.perf_counter()
+        self._set("playing")
+        self.syncVideo.emit(self.app.motor.position, True)
+        self.app.api("POST", f"/api/songs/{self.song['id']}/played")
+
+    # ---- cada cuadro ----
+    @Slot()
+    def frame(self) -> None:
+        if self.state not in ("playing", "paused"):
+            return
+        now = time.perf_counter()
+        dt, self._last = min(0.1, now - self._last), now
+        m = self.app.motor
+        pos = m.position
+        t = pos - self.offset
+        if t != self._t:
+            self._t = t
+            self.tChanged.emit()
+        self._follow_line(t)
+        if self.state != "playing":
+            return
+        if m.ended or (self.end and pos >= self.end):
+            self.finish(True)
+            return
+        self._judge(t, dt, now)
+
+    def _follow_line(self, t: float) -> None:
+        i, n = self._line if self._line >= 0 else 0, len(self.lines)
+        while i > 0 and self.lines[min(i, n) - 1]["end"] > t:
+            i -= 1
+        while i < n and self.lines[i]["end"] <= t:
+            i += 1
+        if i != self._line:
+            self._line = i
+            self.lineChanged.emit()
+            self._line_to_phones(i)
+        if self.multi and i < n:
+            left = self.lines[i]["start"] - t
+            own = tuple(self.own[i])
+            if own != self._told and -0.5 < left < 2.2:
+                self._told = own
+                self._announce(list(own))
+
+    def _announce(self, own: list[int]) -> None:
+        joint = len(own) > 1
+        p = self.players[own[0]]
+        self.turn.emit({"own": own, "joint": joint, "name": p["name"], "avatar": p["avatar"],
+                        "color": "#c98a00" if joint else p["color"]})
+        self.app.sfx("turn")
+        self.app.pads.light(J.JOINT if joint else p["color"])
+        for k in own:
+            self._to_phone(k, {"turn": True})
+
+    def _judge(self, t: float, dt: float, now: float) -> None:
+        perf, pr, mics = self.perf, self.app.prefs, self.app.mics
+        if not perf or not self.lanes:
+            return
+        cache: dict[str, tuple[float | None, float]] = {}
+        reads: list[tuple[float | None, float] | None] = []
+        for p in self.players:
+            if p["nomic"]:
+                reads.append(None)
+                continue
+            src = p["source"]
+            if src not in cache:
+                cache[src] = mics.read(src)
+            kind = parse(src)[0]
+            reads.append((cache[src][0], t - LAG[kind] - float(pr["phone_delay" if kind == "phone" else "mic_delay"])))
+        fb = perf.step(reads, dt) if self.scoring else [None] * len(reads)
+        act = perf.active_at(t)
+        for i, lane in enumerate(self.lanes):
+            k = next((x for x in lane["players"] if x in act), lane["players"][0])
+            note, tt = reads[k]
+            ref = perf.ref_at(tt)
+            f = fb[k]
+            y = -1.0
+            if note is not None:
+                mid = (self._lo + self._hi) / 2
+                y = max(0.0, min(1.0, (J.fold(note, ref if ref is not None else mid) - self._lo) / (self._hi - self._lo)))
+            gold = bool(f and f["gold"] and f["q"] == 1)
+            self.feed.emit(i, y, (f and f["q"]) or 0.0, k, tt, gold)
+            if gold and now - self._gold_t > 0.2:
+                self._gold_t = now
+                self.app.sfx("gold")
+        if pr["autotune"] != "off":
+            self.app.motor.k.ke_ref(perf.ref_at(t) or -1)
+        if not self.scoring:
+            return
+        sc = [0 if p["nomic"] else perf.score(k) for k, p in enumerate(self.players)]
+        if sc != self._scores:
+            self._scores = sc
+            self.scoresChanged.emit()
+        li = perf.line_at(t)
+        if li >= 0:
+            self._open.add(li)
+        for o in [o for o in self._open if o >= len(self.lines) or t > self.lines[o]["end"] + 0.3]:
+            self._open.discard(o)
+            for r in perf.close_line(o):
+                self._rate(r)
+
+    def _rate(self, r: dict) -> None:
+        if not self.app.prefs["line_ratings"]:
+            return
+        self.rated.emit(r["k"], r["key"], r["label"], r["combo"])
+        if r["key"] in ("perfect", "great"):
+            self.app.sfx(r["key"])
+        if r["key"] == "perfect" and len(self.players) == 1:
+            self.app.rumble(0.35, 110)
+        self._to_phone(r["k"], {"rating": r["label"], "key": r["key"], "combo": r["combo"],
+                                "score": self.perf.score(r["k"])})
+
+    # ---- celulares ----
+    def _to_phone(self, k: int, data: dict) -> None:
+        kind, pid, _ = parse(self.players[k]["source"])
+        if kind == "phone":
+            self.app.room.send({"type": "to_mic", "id": pid, "data": data})
+
+    def _notify_phones(self, data: dict) -> None:
+        for k, p in enumerate(self.players):
+            self._to_phone(k, {**data, "color": p["color"]})
+
+    def _line_to_phones(self, i: int) -> None:
+        """Cada celular muestra la línea que viene: la suya bien grande, la de otro apagada."""
+        ln = self.lines[i] if 0 <= i < len(self.lines) else None
+        for k in range(len(self.players)):
+            mine = not self.multi or (ln is not None and k in self.own[i])
+            self._to_phone(k, {"line": {"text": ln["text"], "mine": mine, "who": "" if mine else ln["who"]} if ln else None})
+
+    # ---- novedades del tema mientras se canta ----
+    def song_changed(self, song: dict) -> None:
+        if self.state == "off" or song["id"] != self.song.get("id"):
+            return
+        if song.get("rev", 0) != self._rev and self.state != "loading":
+            self._rev = song.get("rev", 0)
+            token = self.item
+            self.app.detail(song["id"], lambda d: self._apply(d) if self.item is token and d["lines"] else None, fresh=True)
+        if not self._video and self.state in ("playing", "count"):
+            self._refresh_video()  # el video terminó de bajar después de empezar
+            if self._video:
+                self.changed.emit()
+
+    # ---- controles ----
+    @Slot(str)
+    @Slot(str, float)
+    def control(self, action: str, value: float = 0.0) -> None:
+        m = self.app.motor
+        if self.state not in ("playing", "paused"):
+            return
+        if action == "toggle":
+            action = "pause" if self.state == "playing" else "resume"
+        if action == "pause" and self.state == "playing":
+            m.pause()
+            self._set("paused")
+            self.syncVideo.emit(m.position, False)
+        elif action == "resume" and self.state == "paused":
+            m.play()
+            self._last = time.perf_counter()
+            self._set("playing")
+            self.syncVideo.emit(m.position, True)
+        elif action == "seek":
+            top = m.available - 2 if self.app.loader.live else m.duration
+            m.seek(max(0.0, min(top, m.position + value)))
+            self._open.clear()
+            self.syncVideo.emit(m.position, self.state == "playing")
+        elif action == "restart":
+            item, setup = self.item, self.setup
+            self._stop_sound()
+            self.start({**item, "setup": setup})
+        elif action == "offset":
+            self.offset = round(self.offset + value, 2)
+            self.changed.emit()
+            self._offset_timer.start()
+        elif action == "skip":
+            self.finish(False)
+        elif action == "stop":
+            self.quit()
+
+    def _save_offset(self) -> None:
+        if self.song:
+            self.app.api("POST", f"/api/songs/{self.song['id']}/offset", {"offset": self.offset}, self.app.upsert)
+
+    def _stop_sound(self) -> None:
+        self._count_timer.stop()
+        self.app.motor.pause()
+        self.app.motor.k.ke_ref(-1)
+
+    @Slot()
+    def quit(self) -> None:
+        """Salir sin terminar."""
+        if self.state == "off":
+            return
+        self._stop_sound()
+        self.item = None
+        self._set("off")
+        self.app.mics.use([])
+        self.app.loader.cancel() if self.app.loader.state == "loading" else None
+        self.app.room.send({"type": "stop"})
+        self.closed.emit()
+
+    def finish(self, natural: bool) -> None:
+        if self.state == "off" or self._finishing:
+            return
+        self._finishing = True
+        m, perf = self.app.motor, self.perf
+        counted = natural or m.position > m.duration * 0.6
+        self._stop_sound()
+        res = []
+        if perf and self.scoring:
+            for o in self._open:
+                perf.close_line(o)
+            if any(p.hit > 2 for p in perf.p):
+                res = [{**p, **perf.stats(k)} for k, p in enumerate(self.players) if not p["nomic"]]
+        self._notify_phones({"ev": "end"})
+        data = {"results": res, "song": self.song, "setup": self.setup, "mode": self.setup["mode"], "counted": counted,
+                "record": max((r["score"] for r in res), default=0) > self.best_before and counted}
+        if res and counted:
+            self.app.api("POST", "/api/scores", {"song_id": self.song["id"], "mode": self.setup["mode"], "results": [
+                {"player_id": r["id"], "score": r["score"], "difficulty": r["difficulty"],
+                 "details": {k: r[k] for k in ("accuracy", "perfect", "combo", "golden", "stars")}} for r in res]},
+                lambda _: self.app.refresh_songs())
+        self.item = None
+        self._set("off")
+        self.app.mics.use([])
+        self.app.room.send({"type": "stop"})
+        self.finished.emit(data)

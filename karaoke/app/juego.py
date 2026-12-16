@@ -35,7 +35,8 @@ EDGE = 0.35  # margen antes y después de cada línea (s)
 
 MIX_PRESETS = {
     "karaoke": "Karaoke", "sin_voz": "Solo instrumentos", "solo_voz": "Solo voz", "original": "Original",
-    "sin_bateria": "Sin batería", "con_coros": "Karaoke con coros",
+    "con_coros": "Karaoke con coros", "sin_bateria": "Sin batería", "sin_bajo": "Sin bajo",
+    "sin_resto": "Sin guitarras ni teclados", "solo_bateria": "Solo batería", "bateria_bajo": "Batería y bajo",
 }
 
 
@@ -51,6 +52,14 @@ def preset_mix(name: str, guide: float = 0.15) -> dict[str, float]:
         m.update(drums=0.0)
     elif name == "con_coros":
         m.update(guide=guide)
+    elif name == "sin_bajo":
+        m.update(bass=0.0)
+    elif name == "sin_resto":
+        m.update(other=0.0)
+    elif name == "solo_bateria":
+        m.update(guide=0.0, backing=0.0, bass=0.0, other=0.0)
+    elif name == "bateria_bajo":
+        m.update(guide=0.0, backing=0.0, other=0.0)
     return m
 
 

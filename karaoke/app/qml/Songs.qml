@@ -3,13 +3,13 @@ import QtQuick
 // Elegir tema: el elegido a pantalla completa y los demás en una cinta de portadas.
 Page {
     id: p
-    hints: [["ok", "Cantar"], ["x", "Buscar"], ["y", "Opciones"], ["lt", "Saltar"], ["back", "Salir"]]
+    hints: [["ok", "Elegir"], ["x", "Buscar"], ["y", "Opciones"], ["lt", "Saltar"], ["back", "Salir"]]
     property int sid: -1
     property var d: null // letra, récords y dificultad del elegido
-    property string filter: "all"
-    readonly property var filters: [["all", "Todas"], ["fav", "Favoritas"], ["duet", "Duetos"], ["new", "Nuevas"], ["top", "Más cantadas"]]
+    property string filter: app.songs.filterName
+    readonly property var filters: [["all", "Todas"], ["fav", "Favoritas"], ["chords", "Con acordes"], ["duet", "Duetos"], ["wip", "En camino"]]
 
-    function opened() { app.songs.show(filter, q.text); const r = app.songs.rowOf(ui.lastSong); rail.jump(r >= 0 ? r : 0); Nav.focus(railBox, true); pick() }
+    function opened() { app.songs.show(["all", "fav", "chords", "duet", "wip"].indexOf(filter) >= 0 ? filter : "all", q.text); const r = app.songs.rowOf(ui.lastSong); rail.jump(r >= 0 ? r : 0); Nav.focus(railBox, true); pick() }
     function closed() { app.previewStop() }
     function pick() {
         const id = app.songs.idAt(rail.currentIndex)
@@ -74,6 +74,8 @@ Page {
                 Repeater { model: 5; Rectangle { required property int index; width: Theme.px(22); height: Theme.px(12); radius: 4; anchors.verticalCenter: parent.verticalCenter; color: p.d && index < p.d.difficulty ? Theme.gold : Theme.line } } }
             T { visible: !!p.cur && p.cur.language !== ""; text: p.cur ? p.cur.language : ""; size: 26; color: Theme.soft }
             T { visible: !!p.cur && p.cur.duet; text: "Con partes de dueto"; size: 26; color: Theme.soft }
+            T { visible: !!p.cur && p.cur.songKey !== ""; text: p.cur ? "En " + p.cur.songKey + (p.cur.bpm ? " · " + p.cur.bpm + " bpm" : "") : ""; size: 26; color: Theme.soft }
+            T { visible: !!p.cur && (p.cur.chords === "web" || p.cur.chords === "audio"); text: p.cur && p.cur.chords === "web" ? "🎸 Cifrado" : "🎸 Acordes"; size: 26; color: Theme.cyan }
             T { visible: !!p.cur && p.cur.key !== 0; text: p.cur ? "Tono " + (p.cur.key > 0 ? "+" : "") + p.cur.key : ""; size: 26; color: Theme.soft }
             T { visible: !!p.cur && p.cur.favorite; text: "★ Favorita"; size: 26; color: Theme.gold }
         }
@@ -91,7 +93,7 @@ Page {
         anchors { left: parent.left; leftMargin: Theme.px(64); verticalCenter: parent.verticalCenter }
         spacing: Theme.px(26)
         T { title: true; size: 84; text: app.songTotal ? "No hay temas así" : "Tu escenario está vacío" }
-        T { size: 30; color: Theme.soft; text: app.songTotal ? "Probá con otra búsqueda o cambiá el filtro." : "Buscá el primero en YouTube: en unos 20 segundos ya se puede cantar." }
+        T { size: 30; color: Theme.soft; text: app.songTotal ? "Probá con otra búsqueda, otro artista o cambiá el filtro." : "Buscá el primero en YouTube: en unos 20 segundos ya se puede cantar." }
         Btn { text: app.songTotal ? "Buscarlo en YouTube" : "Agregar un tema"; primary: true; icon: 0xE710; onActivated: ui.go("Add", { query: q.text }) }
     }
 
@@ -102,13 +104,15 @@ Page {
         spacing: Theme.px(12)
         Repeater {
             model: p.filters
-            Btn { required property var modelData; size: 23; text: modelData[1]; on: p.filter === modelData[0]; onActivated: { p.filter = modelData[0]; app.songs.show(p.filter, q.text); rail.jump(0); p.pick() } }
+            Btn { required property var modelData; size: 22; text: modelData[1]; on: p.filter === modelData[0]; onActivated: { app.songs.show(modelData[0], q.text); rail.jump(0); p.pick() } }
         }
+        Spin { width: Theme.px(290); size: 21; value: app.songs.artistName; options: app.songs.artists; onPicked: v => { app.songs.setArtist(v); rail.jump(0); Qt.callLater(p.pick) } }
+        Spin { width: Theme.px(230); size: 21; value: app.songs.orderName; options: app.songs.sorts; onPicked: v => { app.songs.setOrder(v); rail.jump(0); Qt.callLater(p.pick) } }
     }
     Field {
         id: q
         anchors { right: parent.right; rightMargin: Theme.px(64); verticalCenter: chips.verticalCenter }
-        width: Theme.px(430); height: Theme.px(56); size: 24
+        width: Theme.px(340); height: Theme.px(56); size: 23
         hint: "Buscar en mis temas"; icon: 0xE721
         onTextChanged: { app.songs.show(p.filter, text); rail.jump(0); Qt.callLater(p.pick) }
         onAccepted: Nav.focus(railBox)
@@ -160,6 +164,7 @@ Page {
                     source: card.s.cover; label: card.s.title; seed: card.s.sid
                     opacity: card.s.ready ? 1 : 0.5
                     Rectangle { anchors { fill: parent; margins: -Theme.px(5) } radius: Theme.px(20); color: "transparent"; border.width: Theme.px(5); border.color: "white"; visible: card.sel && railBox.focused }
+                    Rectangle { visible: card.s.chords === "web" || card.s.chords === "audio"; anchors { left: parent.left; top: parent.top; margins: Theme.px(10) } height: Theme.px(34); width: height * 1.3; radius: height / 2; color: "#d90b0711"; T { anchors.centerIn: parent; text: "🎸"; size: 19 } }
                     Rectangle { visible: card.s.best > 0 && card.s.ready; anchors { right: parent.right; top: parent.top; margins: Theme.px(10) } height: Theme.px(34); width: bs.implicitWidth + Theme.px(22); radius: height / 2; color: "#d90b0711"; T { id: bs; anchors.centerIn: parent; text: card.s.best.toLocaleString(Qt.locale("es_AR"), "f", 0); title: true; size: 20; color: Theme.gold } }
                     Rectangle { visible: !card.s.ready && card.s.status !== "error" || card.s.refining; anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.px(12) } height: Theme.px(8); radius: 4; color: "#80000000"; Rectangle { height: parent.height; radius: 4; width: parent.width * card.s.progress; color: card.s.ready ? Theme.green : Theme.accent; Behavior on width { NumberAnimation { duration: 400 } } } }
                 }

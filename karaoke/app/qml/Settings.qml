@@ -22,6 +22,15 @@ Page {
             { k: "show_score", t: "Puntaje mientras se canta", i: "Apagado, el puntaje se ve recién al final." },
             { k: "show_keys", t: "Ayuda de botones abajo", i: "Qué hace cada botón mientras se canta." },
             { k: "fullscreen", t: "Pantalla completa", i: "También con F11." } ]],
+        ["Músicos", [
+            { k: "instrument", t: "Instrumento de siempre", o: [["voz", "Voz (karaoke)"], ["guitarra", "Guitarra"], ["piano", "Piano"], ["bajo", "Bajo"], ["bateria", "Batería"]], i: "Con qué se abre cada tema. Igual se cambia al prepararlo, arriba a la derecha." },
+            { k: "chord_names", t: "Nombre de los acordes", o: [["american", "Americano (C D E)"], ["latin", "Latino (Do Re Mi)"]], i: "Cómo se escriben los acordes en pantalla y en el cifrado." },
+            { k: "chords_online", t: "Buscar el cifrado en internet", i: "En Ultimate Guitar (el más votado) y en LaCuerda. Se acomoda al tono y a los tiempos del tema. Apagado, los acordes se sacan solo del audio." },
+            { k: "chords_in_karaoke", t: "Acordes al cantar", i: "Una línea con los acordes arriba de la letra, también en modo Voz: para cantar con la guitarra." },
+            { k: "count_in", t: "Cuenta antes de empezar", i: "Un compás de metrónomo al tempo del tema antes de arrancar, como en un ensayo." },
+            { k: "metronome_volume", t: "Volumen del metrónomo", min: 0, max: 1, i: "Suena aunque los sonidos de los menús estén apagados." },
+            { k: "lefty", t: "Diagramas para zurdos", i: "Las cuerdas de la guitarra dibujadas al revés." },
+            { k: "_chords", t: "Acordes de todos los temas", b: "Sacar de nuevo", i: "Vuelve a buscar el cifrado y a sacar los acordes de todo lo que ya tenías, de a uno y de fondo." } ]],
         ["Voz y micrófonos", [
             { k: "_mics", t: "", i: "Cantá o hablá: si la barra se mueve, anda. Al lado aparece la nota y la demora con la que te escuchás." },
             { k: "monitor", t: "Escucharse por los parlantes", i: "Lo que se canta sale por los parlantes, como en un karaoke de verdad. Apagado, el micrófono solo sirve para el puntaje." },
@@ -64,9 +73,10 @@ Page {
     ]
     function opened() { app.refreshDevices(); app.call("GET", "/api/storage", {}, r => { if (p) p.storage = r }) }
     function closed() { app.testMics(false) }
-    onTabChanged: { info = ""; app.testMics(tab === 1) }
+    onTabChanged: { info = ""; app.testMics(p.groups[tab][0] === "Voz y micrófonos") }
     function press(k) {
-        if (k === "_backing") app.call("POST", "/api/backing/all", {}, r => { if (r) app.toast(r.queued ? "Separando los coros de " + r.queued + " temas" : "Ya están todos") })
+        if (k === "_chords") app.call("POST", "/api/chords/all", {}, r => { if (r) app.toast("Sacando los acordes de " + r.queued + " temas, de fondo") })
+        else if (k === "_backing") app.call("POST", "/api/backing/all", {}, r => { if (r) app.toast(r.queued ? "Separando los coros de " + r.queued + " temas" : "Ya están todos") })
         else if (k === "_folder") app.openFolder("")
         else if (k === "_update") app.newsObj.press()
         else if (k === "_reset") ui.ask("¿Ajustes de fábrica?", "Todos los ajustes vuelven a como venían.", "Restablecer", true, () => app.resetPrefs())

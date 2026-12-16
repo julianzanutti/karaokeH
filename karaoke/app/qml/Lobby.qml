@@ -6,25 +6,55 @@ Page {
     readonly property var lb: app.lobbyObj
     readonly property var o: lb.options
     readonly property var song: lb.songInfo
-    hints: [["ok", "Elegir"], ["lr", "Cambiar"], ["start", "¡A cantar!"], ["back", "Volver"]]
+    readonly property bool practice: lb.practicing
+    hints: [["ok", "Elegir"], ["lr", "Cambiar"], ["lb", ""], ["rb", "Instrumento"], ["start", practice ? "¡A tocar!" : "¡A cantar!"], ["back", "Volver"]]
     function opened() { lb.open(params.sid); ui.lastSong = params.sid; Nav.focus(goBtn, true) }
     function closed() { lb.close() }
     function sing() { if (lb.isReady) { app.sfx("select"); lb.sing() } else { app.sfx("error"); app.toast(lb.message || "Se están cargando las pistas") } }
-    function input(a) { if (a === "start") { sing(); return true } return false }
+    function input(a) {
+        if (a === "start") { sing(); return true }
+        if (a === "lb" || a === "rb") { // cambiar de instrumento con los gatillos: un toque en vez de siete flechas
+            const l = app.instruments, i = l.findIndex(x => x.id === lb.instrument)
+            app.sfx("toggle"); lb.setOption("instrument", l[(i + (a === "rb" ? 1 : -1) + l.length) % l.length].id); return true
+        }
+        return false
+    }
     readonly property var colors: ({ solo: "#ff3d7f", duo: "#b43dff", versus: "#ff6a3d", relay: "#3dd6ff" })
-    Binding { target: ui; property: "tint"; value: p.colors[app.modeName] }
+    Binding { target: ui; property: "tint"; value: p.practice ? "#3dd6ff" : p.colors[app.modeName] }
 
     Row {
         id: head
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
         height: Theme.px(150); spacing: Theme.px(30)
         Cover { width: Theme.px(250); height: Theme.px(141); source: p.song.cover || ""; label: p.song.title || ""; seed: p.song.sid || 0 }
-        Column { anchors.verticalCenter: parent.verticalCenter; width: Theme.px(1000)
-            T { text: p.song.artist || ""; title: true; size: 28; color: Theme.gold; width: parent.width }
-            T { text: p.song.title || ""; title: true; size: 62; width: parent.width } }
+        Column { anchors.verticalCenter: parent.verticalCenter; width: head.width - Theme.px(250 + 60) - insts.width
+            T { text: p.song.artist || ""; title: true; size: 28; color: Theme.gold; width: parent.width; elide: Text.ElideRight }
+            T { text: p.song.title || ""; title: true; size: 62; width: parent.width; fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.px(34); elide: Text.ElideRight } }
+    }
+    // ---- ¿qué se ensaya? voz (karaoke) o un instrumento
+    Row {
+        id: insts
+        anchors { right: parent.right; rightMargin: Theme.px(64); verticalCenter: head.verticalCenter }
+        spacing: Theme.px(12)
+        Repeater {
+            model: app.instruments
+            Focusable {
+                id: it
+                required property var modelData
+                readonly property bool on: p.lb.instrument === modelData.id
+                width: Theme.px(138); height: Theme.px(132)
+                onActivated: { app.sfx("toggle"); p.lb.setOption("instrument", modelData.id) }
+                Rectangle { anchors.fill: parent; radius: Theme.px(22); color: it.on ? (it.modelData.id === "voz" ? Theme.accent : "#2a9fd0") : Theme.raised; opacity: it.on || it.focused ? 1 : 0.7; border.width: it.focused ? Theme.px(5) : 0; border.color: "white" }
+                Column { anchors.centerIn: parent; spacing: Theme.px(2)
+                    T { anchors.horizontalCenter: parent.horizontalCenter; text: it.modelData.icon; size: 50 }
+                    T { anchors.horizontalCenter: parent.horizontalCenter; text: it.modelData.label; title: true; size: 25 } }
+                TapHandler { onTapped: { Nav.focus(it, true); it.activate() } }
+            }
+        }
     }
     Row {
         id: modes
+        visible: !p.practice
         anchors { left: parent.left; top: head.bottom; leftMargin: Theme.px(64); topMargin: Theme.px(26) }
         spacing: Theme.px(16)
         Repeater {
@@ -46,6 +76,7 @@ Page {
 
     Row {
         id: slots
+        visible: !p.practice
         anchors { left: modes.left; top: modes.bottom; topMargin: Theme.px(26) }
         spacing: Theme.px(16)
         readonly property int n: p.lb.slotList.length
@@ -86,11 +117,51 @@ Page {
         }
         Connections { target: p.lb; function onLevels(l) { for (let i = 0; i < rep.count && i < l.length; i++) { const it = rep.itemAt(i); if (it) { it.level = l[i].level; if (l[i].note) it.note = l[i].note } } } }
     }
+    // ---- ensayar: los acordes del tema y qué se escucha de la banda
+    Rectangle {
+        id: pane
+        visible: p.practice
+        readonly property var ci: p.lb.chordInfo
+        readonly property var mx: p.lb.stemMix
+        anchors { left: modes.left; top: modes.top }
+        width: Theme.px(880); height: Theme.px(574); radius: Theme.px(26); color: Theme.panel
+        Column {
+            anchors { fill: parent; margins: Theme.px(26) }
+            spacing: Theme.px(12)
+            T {
+                width: parent.width; size: 24; color: Theme.soft; wrapMode: Text.Wrap
+                text: p.lb.instrument === "bateria" ? (pane.ci.bpm ? "Pulso: " + pane.ci.bpm + " bpm. Se ven los compases y las partes, con metrónomo si querés." : "Se está buscando el pulso del tema…")
+                    : pane.ci.state === "ok" ? "Tono " + pane.ci.key + " · " + pane.ci.bpm + " bpm · " + pane.ci.count + " acordes · " + (pane.ci.source && pane.ci.source.site ? "cifrado de " + pane.ci.source.site + (pane.ci.source.votes ? " (" + pane.ci.source.votes + " votos)" : "") : "sacados del audio")
+                    : pane.ci.state === "none" ? "No se pudieron sacar los acordes de este tema. Probá con otro cifrado desde las opciones del tema."
+                    : pane.ci.state === "wait" ? "Los acordes se sacan cuando el tema termina de prepararse." : "Sacando los acordes…"
+            }
+            Flow {
+                visible: p.lb.instrument !== "bateria" && pane.ci.state === "ok"
+                width: parent.width; spacing: Theme.px(12); height: Theme.px(p.lb.instrument === "guitarra" ? 168 : 116); clip: true
+                Repeater { model: pane.ci.shapes || []; ChordShape { required property var modelData; shape: modelData; instrument: p.lb.instrument; unit: 0.56; lefty: app.prefsMap.lefty } }
+            }
+            T { visible: (pane.ci.suggestedCapo || 0) > 0 && p.lb.instrument === "guitarra" && (p.o.capo || 0) === 0; text: "El cifrado original se toca con cejilla en el " + pane.ci.suggestedCapo + ": elegila a la derecha para ver esas formas."; size: 21; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap }
+            Item { width: 1; height: Theme.px(4) }
+            Row { spacing: Theme.px(16)
+                T { text: "Qué se escucha"; title: true; size: 30; anchors.verticalCenter: parent.verticalCenter }
+                Btn { text: "Como venía"; size: 19; onActivated: p.lb.resetStems() } }
+            Grid {
+                columns: 2; columnSpacing: Theme.px(30); rowSpacing: Theme.px(8)
+                Repeater {
+                    model: [["guide", "Voz"], ["drums", "Batería"], ["bass", "Bajo"], ["other", "Guitarras y teclados"], ["backing", "Coros"]].filter(x => x[0] !== "backing" || p.lb.hasBacking)
+                    Row { required property var modelData; spacing: Theme.px(10)
+                        T { width: Theme.px(150); text: modelData[1]; size: 21; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight }
+                        Slide { width: Theme.px(230); height: Theme.px(50); to: 1.5; value: pane.mx[modelData[0]] !== undefined ? pane.mx[modelData[0]] : 1; onChanged: v => p.lb.setStem(modelData[0], v) } }
+                }
+            }
+            T { visible: p.o.preset !== "karaoke"; text: "La mezcla «" + (app.presets.find(x => x.v === p.o.preset) || { t: "" }).t + "» de la derecha manda sobre esto."; size: 19; color: Theme.gold }
+        }
+    }
     // ---- cómo suena
     Rectangle {
         id: opts
-        anchors { right: parent.right; rightMargin: Theme.px(64); top: slots.top }
-        width: Theme.px(Math.min(888, 1792 - slots.n * (slots.w + 16))); height: Theme.px(430); radius: Theme.px(26); color: Theme.panel
+        anchors { right: parent.right; rightMargin: Theme.px(64); top: p.practice ? pane.top : slots.top }
+        width: p.practice ? Theme.px(888) : Theme.px(Math.min(888, 1792 - slots.n * (slots.w + 16))); height: Theme.px(p.practice ? 574 : 430); radius: Theme.px(26); color: Theme.panel
         Flickable {
             anchors { fill: parent; margins: Theme.px(18) }
             contentHeight: oc.implicitHeight; clip: true
@@ -101,14 +172,16 @@ Page {
                     T { text: parent.label; size: 22; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter; width: Theme.px(128) }
                     Item { id: hold; anchors { left: parent.left; leftMargin: Theme.px(132); right: parent.right } height: parent.height } }
                 Opt { label: "Tono"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.key; options: { const a = []; for (let k = -6; k <= 6; k++) a.push({ v: k, t: k === 0 ? "Original" : (k > 0 ? "+" + k + " más agudo" : k + " más grave") }); return a } onPicked: v => p.lb.setOption("key", v) } }
-                Opt { label: "Velocidad"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.tempo; options: { const a = []; for (let t = 70; t <= 130; t += 5) a.push({ v: t / 100, t: t === 100 ? "Normal" : t + " %" }); return a } onPicked: v => p.lb.setOption("tempo", v) } }
+                Opt { label: "Velocidad"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.tempo; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: t === 100 ? "Normal" : t + " %" }); return a } onPicked: v => p.lb.setOption("tempo", v) } }
                 Opt { label: "Mezcla"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.preset; options: app.presets.filter(x => x.v !== "con_coros" || p.lb.hasBacking); onPicked: v => p.lb.setOption("preset", v) } }
-                Opt { label: "Voz guía"; Slide { width: parent.width; height: parent.height; value: p.o.guide || 0; onChanged: v => p.lb.setOption("guide", v) } }
+                Opt { label: "Voz guía"; visible: !p.practice; height: visible ? Theme.px(54) : 0; Slide { width: parent.width; height: parent.height; value: p.o.guide || 0; onChanged: v => p.lb.setOption("guide", v) } }
                 Opt { label: "Empezar"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.start; options: p.lb.startChoices; onPicked: v => p.lb.setOption("start", v) } }
-                Opt { label: "Afinador"; visible: !p.lb.nomic; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: app.prefsMap.autotune; options: [{ v: "off", t: "Apagado" }, { v: "soft", t: "Suave" }, { v: "hard", t: "Robot" }]; onPicked: v => app.setPref("autotune", v) } }
+                Opt { label: "Cejilla"; visible: p.lb.instrument === "guitarra"; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.capo || 0; options: { const a = [{ v: 0, t: "Sin cejilla" }]; for (let k = 1; k <= 9; k++) a.push({ v: k, t: "En el traste " + k }); return a } onPicked: v => p.lb.setOption("capo", v) } }
+                Opt { label: "Metrónomo"; visible: p.practice; height: visible ? Theme.px(54) : 0; Toggle { height: parent.height; on: !!p.o.metronome; onToggled: v => p.lb.setOption("metronome", v) } }
+                Opt { label: "Afinador"; visible: !p.lb.nomic && !p.practice; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: app.prefsMap.autotune; options: [{ v: "off", t: "Apagado" }, { v: "soft", t: "Suave" }, { v: "hard", t: "Robot" }]; onPicked: v => app.setPref("autotune", v) } }
                 Opt { label: "Partes"; visible: app.modeName === "duo"; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.split; options: [{ v: "auto", t: p.lb.hasDuet ? "Las guardadas" : "Por estrofas" }, { v: "stanza", t: "Estrofas" }, { v: "register", t: "Grave / aguda" }, { v: "line", t: "Línea por línea" }]; onPicked: v => p.lb.setOption("split", v) } }
                 Opt { label: "Turnos"; visible: app.modeName === "relay"; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.relay; options: [{ v: "stanza", t: "Cada estrofa" }, { v: "pair", t: "Cada 2 líneas" }, { v: "line", t: "Cada línea" }]; onPicked: v => p.lb.setOption("relay", v) } }
-                Opt { label: "Micrófono"; Toggle { height: parent.height; on: !p.lb.nomic; onToggled: v => p.lb.setNomic(!v) } }
+                Opt { label: "Micrófono"; visible: !p.practice; height: visible ? Theme.px(54) : 0; Toggle { height: parent.height; on: !p.lb.nomic; onToggled: v => p.lb.setNomic(!v) } }
                 Opt { label: "Video"; Toggle { height: parent.height; on: !!p.o.video; onToggled: v => p.lb.setOption("video", v) } }
             }
         }
@@ -117,7 +190,7 @@ Page {
     Column {
         anchors { left: modes.left; right: goBtn.left; rightMargin: Theme.px(30); verticalCenter: goBtn.verticalCenter }
         spacing: Theme.px(12)
-        Btn { visible: slots.n < (app.modes.find(m => m.id === app.modeName) || { max: 1 }).max; icon: 0xE710; text: "Sumar jugador"; size: 24; onActivated: p.lb.addSlot() }
+        Btn { visible: !p.practice && slots.n < (app.modes.find(m => m.id === app.modeName) || { max: 1 }).max; icon: 0xE710; text: "Sumar jugador"; size: 24; onActivated: p.lb.addSlot() }
         Repeater { model: p.lb.warnings; T { required property string modelData; text: modelData; size: 23; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap } }
         Hints { items: p.hints; visible: p.lb.warnings.length < 2 }
     }
@@ -130,7 +203,7 @@ Page {
         Rectangle { id: gb; anchors.fill: parent; radius: height / 2; color: p.lb.isReady ? Theme.accent : "#553d2f4d"; border.width: goBtn.focused ? Theme.px(6) : 0; border.color: "white"; clip: true
             Rectangle { visible: !p.lb.isReady; height: parent.height; radius: parent.radius; width: parent.width * p.lb.progress; color: Qt.alpha(Theme.accent, 0.6) } }
         Column { anchors.centerIn: parent
-            T { anchors.horizontalCenter: parent.horizontalCenter; text: p.lb.isReady ? "¡A cantar!" : "Cargando"; title: true; size: 46 }
+            T { anchors.horizontalCenter: parent.horizontalCenter; text: p.lb.isReady ? (p.practice ? "¡A tocar!" : "¡A cantar!") : "Cargando"; title: true; size: 46 }
             T { anchors.horizontalCenter: parent.horizontalCenter; visible: !p.lb.isReady; text: p.lb.message; size: 20 } }
         TapHandler { onTapped: goBtn.activate() }
         SequentialAnimation on scale { running: p.lb.isReady && !Theme.calm; loops: Animation.Infinite; NumberAnimation { to: 1.03; duration: 600; easing.type: Easing.InOutSine } NumberAnimation { to: 1; duration: 600; easing.type: Easing.InOutSine } }

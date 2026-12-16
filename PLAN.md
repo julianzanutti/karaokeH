@@ -30,6 +30,20 @@ Medido en: i3-8100 (4 núcleos), 16 GB, RTX 3060, programa en un disco mecánico
 - **Celulares por WebSocket (PCM)**: más simple que WebRTC y la nota la mide el motor. 110–135 ms con la IA trabajando.
 - Los micrófonos se abren solo para preparar, cantar o probar.
 
+## Acordes (3.2)
+
+- **Cifrado de internet + audio**: el cifrado dice qué acordes tiene el tema; el audio, cuándo suena cada uno. Se prueba
+  el cifrado en los 12 tonos y se queda el que mejor explica el croma (así se corrige la cejilla o un cifrado escrito en
+  otro tono). Si un cifrado explica el audio peor que una lista genérica, se descarta.
+- **Pulso con la batería separada** (flujo espectral + programación dinámica): sin la voz ni la guitarra es mucho más
+  limpio. El 1 del compás es donde más cambian los acordes.
+- **Croma por medio pulso** con el bajo aparte (pesa la fundamental) y Viterbi para que no salte de acorde a cada rato.
+- Medido con la biblioteca de Julián: De música ligera (Bm G D A), Lamento boliviano (Em Bm Am Em B7) y Juguetes perdidos
+  (E A B G) salen como el cifrado; Hasta que me olvides se corrige solo de Re a Mi bemol. **~4–5 s por tema**, en el
+  procesador y de fondo, sin tocar la placa de video; el tema que se abre pasa primero.
+- Sin cifrado (solo audio) confunde a veces mayor y menor con la misma fundamental: por eso se prefiere el de internet.
+- La línea de acordes se mueve corriendo una sola tira (un número por cuadro): 60 cuadros por segundo con el cifrado.
+
 ## Instalador y actualizaciones
 
 - **Instalador chico (25 MB)** y lo pesado se baja en cada PC: PyTorch depende de la placa (cu128 para GTX 16 y RTX, cu126

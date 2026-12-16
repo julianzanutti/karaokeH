@@ -22,6 +22,8 @@ Item {
     property int count: -1
     property bool mixing: false
     readonly property bool paused: st.status === "paused"
+    readonly property bool practicing: st.practicing
+    readonly property bool chordsOn: practicing || (pr.chords_in_karaoke && !!st.chordView.ok)
 
     onVisibleChanged: if (visible) { Nav.push(sv); count = -1; mixing = false } else { Nav.pop(sv); video.stop() }
     onPausedChanged: if (!paused) mixing = false; else Qt.callLater(() => Nav.focus(resume, true))
@@ -32,6 +34,10 @@ Item {
         if (paused) { if (a === "back" || a === "start") { app.sfx("close"); st.control("resume"); return true } if (a === "y") { openMix(); return true } return false }
         if (a === "back") { app.sfx("open"); st.control("pause") }
         else if (a === "start") { if (Nav.pad) app.sfx("open"); st.control("toggle") }
+        else if (practicing && (a === "lb" || a === "rb")) { st.control("section", a === "rb" ? 1 : -1); flash(a === "rb" ? "Parte siguiente" : "Parte anterior") }
+        else if (practicing && a === "lt") st.control("mark")
+        else if (practicing && a === "rt") st.control("loop_section")
+        else if (chordsOn && a === "x") { prac.showSheet = !prac.showSheet; flash(prac.showSheet ? "Cifrado completo" : "Acordes") }
         else if (a === "left" || a === "lb") { st.control("seek", -5); flash("− 5 s") }
         else if (a === "right" || a === "rb") { st.control("seek", 5); flash("+ 5 s") }
         else if (a === "up" || a === "down") { const v = Math.max(0, Math.min(1, app.mixMap.guide + (a === "up" ? 0.05 : -0.05))); app.setKnob("guide", v); flash("Voz guía " + Math.round(v * 100) + " %") }
@@ -46,6 +52,10 @@ Item {
         else if ((c === "g" || c === "G") && live) { const v = app.mixMap.guide > 0 ? 0 : 0.3; app.setKnob("guide", v); flash(v ? "Voz guía prendida" : "Voz guía apagada") }
         else if ((c === "n" || c === "N") && live) st.control("skip")
         else if ((c === "p" || c === "P") && live) input("back")
+        else if ((c === "a" || c === "A") && live) st.control("mark")
+        else if ((c === "l" || c === "L") && live) st.control("loop_section")
+        else if ((c === "k" || c === "K") && live) { st.control("metro"); flash(st.metroOn ? "Metrónomo prendido" : "Metrónomo apagado") }
+        else if ((c === "c" || c === "C") && live) { prac.showSheet = !prac.showSheet; flash(prac.showSheet ? "Cifrado completo" : "Acordes") }
     }
     function openMix() { mixing = true; Qt.callLater(() => { Nav.current = null; Nav.ensure() }) }
     function nudge(d) { st.control("offset", d); const o = st.lyricsOffset; flash("Letra " + (o > 0 ? "+" : "") + o.toFixed(1) + " s" + (o > 0 ? " (más tarde)" : o < 0 ? " (más temprano)" : "")) }
@@ -91,7 +101,7 @@ Item {
         id: cards
         anchors { right: parent.right; top: parent.top; rightMargin: Theme.px(56); topMargin: Theme.px(30) }
         spacing: Theme.px(16)
-        visible: sv.live
+        visible: sv.live && !sv.practicing
         Repeater {
             id: cardRep
             model: sv.players.length
@@ -131,11 +141,11 @@ Item {
     // ---------------------------------------------------------------- letra
     Column {
         id: lyr
-        visible: sv.live
-        readonly property real k: sv.pr.lyrics_size
+        visible: sv.live && !prac.sheetMode
+        readonly property real k: sv.pr.lyrics_size * (sv.practicing ? 0.72 : 1)
         width: parent.width - Theme.px(160)
         anchors.horizontalCenter: parent.horizontalCenter
-        y: sv.pr.lyrics_position === "center" ? (sv.lanesOn ? laneBox.y + laneBox.height + (parent.height - laneBox.y - laneBox.height - height) / 2 : (parent.height - height) / 2) : parent.height - height - Theme.px(96)
+        y: sv.practicing ? parent.height - height - Theme.px(70) : sv.pr.lyrics_position === "center" ? (sv.lanesOn ? laneBox.y + laneBox.height + (parent.height - laneBox.y - laneBox.height - height) / 2 : (parent.height - height) / 2) : parent.height - height - Theme.px(96)
         spacing: Theme.px(18)
         Row { // cuenta regresiva después de un silencio largo
             id: dots
@@ -150,6 +160,8 @@ Item {
         Text { visible: sv.pr.show_next_line; width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; text: sv.next ? sv.next.text : " "; color: sv.multi && sv.next && sv.next.color ? Qt.lighter(sv.next.color, 1.3) : "#c8ffffff"; style: Text.Outline; styleColor: "#b0000000"; font { family: sv.face; weight: Font.DemiBold; pixelSize: Theme.px(50 * lyr.k) } }
     }
 
+    Practice { id: prac; anchors.fill: parent; visible: sv.live && sv.chordsOn }
+
     // ---------------------------------------------------------------- barra de tiempo y ayuda
     Item {
         visible: sv.live
@@ -158,8 +170,10 @@ Item {
         Rectangle { anchors.fill: parent; color: "#30ffffff" }
         Repeater { model: sv.multi ? sv.lines : []; Rectangle { required property var modelData; x: parent.width * modelData.start / Math.max(1, sv.st.duration); width: Math.max(2, parent.width * (modelData.end - modelData.start) / Math.max(1, sv.st.duration)); height: parent.height; color: modelData.color || "white"; opacity: 0.6 } }
         Rectangle { height: parent.height; width: parent.width * Math.min(1, (sv.st.t + sv.st.lyricsOffset) / Math.max(1, sv.st.duration)); color: sv.multi ? "#d0ffffff" : sv.hl }
+        Rectangle { visible: sv.st.loopA >= 0; x: parent.width * sv.st.loopA / Math.max(1, sv.st.duration); width: sv.st.loopB > 0 ? parent.width * (sv.st.loopB - sv.st.loopA) / Math.max(1, sv.st.duration) : Theme.px(4); y: -Theme.px(6); height: parent.height + Theme.px(6); color: Qt.alpha(Theme.green, 0.7) }
     }
-    Hints { visible: sv.live && sv.pr.show_keys && !sv.paused; opacity: 0.75; size: 18; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(24) } items: [["back", "Pausa"], ["lr", "5 s"], ["ud", "Voz guía"], ["y", "Mezcla"], ["lt", ""], ["rt", "Corregir la letra"]] }
+    Hints { visible: sv.live && sv.pr.show_keys && !sv.paused; opacity: 0.75; size: 18; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(24) } items: sv.practicing ? [["back", "Pausa"], ["lr", "5 s"], ["lb", ""], ["rb", "Parte"], ["lt", "Marcar A / B"], ["rt", "Repetir la parte"], ["x", "Cifrado"], ["y", "Mezcla"]]
+        : [["back", "Pausa"], ["lr", "5 s"], ["ud", "Voz guía"], ["y", "Mezcla"], ["lt", ""], ["rt", "Corregir la letra"]] }
 
     // ---------------------------------------------------------------- carteles
     function rate(k, key, label, combo) {
@@ -234,9 +248,13 @@ Item {
             component Opt: Btn { width: parent.width; size: 31 }
             Opt { id: resume; text: "Seguir"; icon: 0xE768; primary: true; preferred: true; onActivated: sv.st.control("resume") }
             Opt { text: "Empezar de nuevo"; icon: 0xE72C; onActivated: sv.st.control("restart") }
-            Opt { text: "Mezcla y voz"; icon: 0xE767; onActivated: sv.openMix() }
-            Spin { width: parent.width; size: 27; options: [{ v: 0, t: "Letra " + (sv.st.lyricsOffset > 0 ? "+" : "") + sv.st.lyricsOffset.toFixed(1) + " s" }]; arrow: d => { if (d !== "left" && d !== "right") return false; app.sfx("tick"); sv.st.control("offset", d === "right" ? 0.1 : -0.1); return true } }
-            Opt { text: "Terminar y ver el puntaje"; icon: 0xE893; onActivated: sv.st.control("skip") }
+            Opt { text: sv.practicing ? "Mezcla" : "Mezcla y voz"; icon: 0xE767; onActivated: sv.openMix() }
+            Spin { visible: sv.practicing; width: parent.width; size: 27; value: sv.st.setupInfo.tempo || 1; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: "Velocidad " + (t === 100 ? "normal" : t + " %") }); return a } onPicked: v => sv.st.control("tempo", v) }
+            Opt { visible: sv.practicing; text: sv.st.metroOn ? "Apagar el metrónomo" : "Prender el metrónomo"; icon: 0xE916; onActivated: sv.st.control("metro") }
+            Opt { visible: sv.practicing; text: sv.st.loopB > 0 ? "Dejar de repetir" : "Repetir esta parte"; icon: 0xE8EE; onActivated: { if (sv.st.loopB > 0) sv.st.control("loop_clear"); else sv.st.control("loop_section"); sv.st.control("resume") } }
+            Opt { visible: sv.chordsOn && (sv.st.chordView.sheet || []).length > 0; text: prac.showSheet ? "Ver los acordes" : "Ver el cifrado completo"; icon: 0xE8A5; onActivated: { prac.showSheet = !prac.showSheet; sv.st.control("resume") } }
+            Spin { visible: !sv.practicing; width: parent.width; size: 27; options: [{ v: 0, t: "Letra " + (sv.st.lyricsOffset > 0 ? "+" : "") + sv.st.lyricsOffset.toFixed(1) + " s" }]; arrow: d => { if (d !== "left" && d !== "right") return false; app.sfx("tick"); sv.st.control("offset", d === "right" ? 0.1 : -0.1); return true } }
+            Opt { visible: !sv.practicing; text: "Terminar y ver el puntaje"; icon: 0xE893; onActivated: sv.st.control("skip") }
             Opt { text: "Salir del tema"; icon: 0xE711; onActivated: sv.st.quit() }
         }
     }

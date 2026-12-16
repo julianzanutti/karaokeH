@@ -12,6 +12,7 @@ import asyncio
 import io
 import itertools
 import json
+import re
 import logging
 import shutil
 import socket
@@ -183,7 +184,7 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
         if k == "key":
             out[k] = int(_num(v, -6, 6, 0))
         elif k == "tempo":
-            out[k] = round(_num(v, 0.7, 1.3, 1.0) / 0.05) * 0.05
+            out[k] = round(_num(v, 0.5, 1.3, 1.0) / 0.05) * 0.05
             out[k] = round(out[k], 2)
         elif k in ("start", "end"):
             out[k] = round(_num(v, 0, 3600, 0), 2)
@@ -193,6 +194,8 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
             out[k] = v[:20]
         elif k == "part_names" and isinstance(v, list):
             out[k] = [str(x)[:20] for x in v[:2]]
+        elif k == "capo":
+            out[k] = int(_num(v, 0, 9, 0))
         elif k == "video" and isinstance(v, bool):
             out[k] = v
         elif k in ("_title", "_artist") and isinstance(v, str):
@@ -670,6 +673,38 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             raise HTTPException(409, "Primero tiene que terminar la separación")
         pipeline.enqueue(sid, "backing")
         return {"ok": True}
+
+    @app.post("/api/songs/{sid}/chords")
+    async def chords(sid: int, payload: dict = Body(default={})) -> dict[str, Any]:
+        """Volver a sacar los acordes: con otro cifrado (url), o solo del audio (offline)."""
+        need_song(sid)
+        if not has_stems(s.song_dir(sid) / "stems"):
+            raise HTTPException(409, "Los acordes se sacan cuando termina de separarse la banda")
+        url = str(payload.get("url") or "").strip()
+        if url and not re.match(r"^https://([a-z]+\.)?(ultimate-guitar\.com|lacuerda\.net)/", url):
+            raise HTTPException(400, "Por ahora se pueden usar cifrados de Ultimate Guitar o de LaCuerda")
+        pipeline.chords(sid, url=url, offline=bool(payload.get("offline")), urgent=bool(payload.get("urgent")))
+        return {"ok": True}
+
+    @app.post("/api/chords/all")
+    async def chords_all() -> dict[str, Any]:
+        n = 0
+        for song in db.list_songs(only_ready=True):
+            if song.get("done", 1) and has_stems(s.song_dir(song["id"]) / "stems"):
+                pipeline.chords(song["id"])
+                n += 1
+        return {"queued": n}
+
+    @app.get("/api/songs/{sid}/chords/options")
+    async def chord_options(sid: int) -> list[dict]:
+        """Otras versiones del cifrado para elegir."""
+        from . import acordes
+
+        song = need_song(sid)
+        try:
+            return (await asyncio.to_thread(acordes.search_ug, song["artist"], song["track"] or song["title"]))[:8]
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, "No se pudo buscar en internet") from e
 
     @app.post("/api/songs/{sid}/variant")
     async def variant(sid: int, payload: dict = Body(...)) -> dict[str, Any]:

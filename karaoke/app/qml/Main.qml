@@ -14,7 +14,7 @@ Window {
     Binding { target: Theme; property: "lite"; value: !!app.prefsMap.lite_mode }
     Binding { target: Theme; property: "calm"; value: app.prefsMap.animations === "reduced" }
 
-    readonly property var tabs: [["Songs", "Cantar"], ["Add", "Agregar"], ["Queue", "Cola"], ["Ranking", "Ranking"], ["Players", "Jugadores"], ["Settings", "Ajustes"]]
+    readonly property var tabs: [["Songs", "Temas"], ["Add", "Agregar"], ["Queue", "Cola"], ["Ranking", "Ranking"], ["Players", "Jugadores"], ["Settings", "Ajustes"]]
     property string page: "Songs"
     property var history: []
     property int lastSong: -1
@@ -225,6 +225,7 @@ Window {
     Connections {
         target: app.stageObj
         function onFinished(data) {
+            if ((data.setup.instrument || "voz") !== "voz" && ui.page === "Lobby" && !app.roomMap.queue.length) { Qt.callLater(Nav.ensure); return } // ensayando: se queda para tocarlo otra vez
             if (data.results.length && app.prefsMap.results_screen) ui.go("Results", data, true)
             else if (app.roomMap.queue.length) app.nextInQueue()
             else if (ui.page === "Lobby" || ui.page === "Results") ui.go("Songs")

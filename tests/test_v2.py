@@ -68,10 +68,10 @@ def test_room_modes_and_players():
 def test_edit_song_options_and_lyrics_parts(client):
     c = client
     sid = c.post("/api/songs", json={"input": "https://youtu.be/T_FkEw27XJ0"}).json()["song"]["id"]
-    s = c.patch(f"/api/songs/{sid}", json={"artist": "  Soda   Stereo ", "options": {"key": 9, "tempo": 0.52, "start": 12.345,
+    s = c.patch(f"/api/songs/{sid}", json={"artist": "  Soda   Stereo ", "options": {"key": 9, "tempo": 0.42, "start": 12.345,
                                                                                   "evil": 1, "part_names": ["Gus", "Zeta", "x"]}}).json()
     assert s["artist"] == "Soda Stereo"
-    assert s["options"] == {"key": 6, "tempo": 0.7, "start": 12.35, "part_names": ["Gus", "Zeta"]}
+    assert s["options"] == {"key": 6, "tempo": 0.5, "start": 12.35, "part_names": ["Gus", "Zeta"]}
     s = c.patch(f"/api/songs/{sid}", json={"options": {"key": None, "tempo": 1.1}}).json()
     assert s["options"] == {"tempo": 1.1, "start": 12.35, "part_names": ["Gus", "Zeta"]}  # null = vuelve a lo original
     lines = [{"text": "hola  que tal", "start": 5, "end": 7, "words": [{"w": "hola", "start": 5, "end": 5.5}], "part": "a"},

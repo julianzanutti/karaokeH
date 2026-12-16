@@ -162,6 +162,10 @@ class Pipeline:
         self._net = ThreadPoolExecutor(3, "karaoke-net", low_priority)
         self._video = ThreadPoolExecutor(2, "karaoke-video", low_priority)
         self._side = ThreadPoolExecutor(4, "karaoke-side", low_priority)
+        # acordes y pulso: un hilo, de a un tema; primero el que alguien está por tocar
+        self._chord_q: queue.PriorityQueue = queue.PriorityQueue()
+        self._chord_want: dict[int, tuple] = {}
+        self._chord_thread: threading.Thread | None = None
         self._lyrics: dict[int, Any] = {}  # letra que se está buscando: Future
         self._models_loaded = False
         self._started = False
@@ -179,6 +183,10 @@ class Pipeline:
         self._thread.start()
         for song in self.db.pending_songs():
             self.enqueue(song["id"])
+        # los temas que ya estaban (de antes de la 3.2) se analizan de fondo, de a uno
+        for song in self.db.list_songs(only_ready=True):
+            if song.get("done", 1) and not song.get("chords"):
+                self.chords(song["id"])
 
     def working(self, sid: int) -> bool:
         return self.current == sid or sid in self._fetching
@@ -499,6 +507,64 @@ class Pipeline:
         self._busy.discard(sid)
         self._set(sid, status="ready", progress=1.0, stage="Lista", error="", avail=0, done=1)
         separate.clean_live(d)
+        self.chords(sid)
+
+    # ---- 4) procesador: acordes, pulso y cifrado para los músicos ----
+    def chords(self, sid: int, url: str = "", offline: bool = False, urgent: bool = False) -> None:
+        """Pone en la cola el análisis de acordes. url = un cifrado elegido a mano (Ultimate Guitar o LaCuerda)."""
+        with self._lock:
+            want = (url, offline)
+            if sid in self._chord_want and self._chord_want[sid] == want and not urgent:
+                return
+            self._chord_want[sid] = want
+            self._chord_q.put((0 if urgent or url or offline else 1, next(self._n), sid, want))
+            if self._chord_thread is None:
+                self._chord_thread = threading.Thread(target=self._chord_loop, name="karaoke-acordes", daemon=True)
+                self._chord_thread.start()
+
+    def _chord_loop(self) -> None:
+        low_priority()
+        while True:
+            _, _, sid, want = self._chord_q.get()
+            with self._lock:
+                if self._chord_want.get(sid) != want:
+                    continue  # ya se hizo (o se pidió de otra forma)
+            try:
+                self._chords(sid, *want)
+            finally:
+                with self._lock:
+                    if self._chord_want.get(sid) == want:
+                        del self._chord_want[sid]
+
+    def _chords(self, sid: int, url: str = "", offline: bool = False) -> dict | None:
+        from . import acordes
+
+        try:
+            song = self.db.get_song(sid)
+            d = self.s.song_dir(sid)
+            if not song or not has_stems(d / "stems"):
+                return None
+            lyrics = (read_json(d / "lyrics.json") or {}).get("lines") or [] if (d / "lyrics.json").exists() else []
+            sheet = None
+            if url:
+                sheet = acordes.sheet_from_url(url)
+                if not sheet:
+                    raise RuntimeError("No se pudo leer ese cifrado")
+            data = acordes.analyze(d, song["artist"], song["track"] or song["title"], lyrics, sheet,
+                                   online=not offline and self.pref("chords_online", True))
+            write_json(d / "acordes.json", data)
+            self._bump(sid, chords="web" if data["sheet"] else "audio", bpm=data["bpm"], song_key=data["key"])
+            if url:
+                self.notify({"type": "notice", "text": f"Acordes nuevos: {song['track'] or song['title']}"})
+            return data
+        except Exception as e:  # noqa: BLE001 - sin acordes se puede cantar igual
+            log.warning("No se pudieron sacar los acordes de %s: %s", sid, e)
+            if self.db.get_song(sid):
+                self._set(sid, chords="none")
+            if url:
+                self.notify({"type": "notice", "text": f"No se pudieron sacar los acordes: {_friendly(e)}"})
+            return None
+
 
     def backing(self, sid: int) -> None:
         from . import separate

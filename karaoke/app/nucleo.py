@@ -23,6 +23,7 @@ from .escenario import Loader, Stage
 from .mandos import Pads
 from .microfonos import Mics, parse
 from .motor import Motor
+from .musico import INSTRUMENTS, Chords, practice_mix
 from .novedades import News
 
 log = logging.getLogger("karaoke.app")
@@ -48,7 +49,7 @@ class SongModel(QAbstractListModel):
     """Las canciones. Cada cambio toca solo su tarjeta: la lista no se redibuja entera."""
 
     ROLES = ["sid", "title", "artist", "cover", "status", "stage", "progress", "favorite", "duet", "best", "bestName",
-             "ready", "refining", "duration", "source", "error", "plays", "language", "key"]
+             "ready", "refining", "duration", "source", "error", "plays", "language", "key", "chords", "bpm", "songKey"]
 
     def __init__(self, app: "App"):
         super().__init__(app)
@@ -64,7 +65,7 @@ class SongModel(QAbstractListModel):
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
         if not index.isValid() or role < Qt.UserRole:
             return None
-        return self.app.view(self.app.songs_by_id[self.ids[index.row()]])[self.ROLES[role - Qt.UserRole]]
+        return self.app.cached_view(self.ids[index.row()])[self.ROLES[role - Qt.UserRole]]
 
     def reset(self) -> None:
         self.beginResetModel()
@@ -90,30 +91,72 @@ class SongModel(QAbstractListModel):
 
 
 class SongView(QSortFilterProxyModel):
-    """Lo que se ve: filtro (todas, favoritas, duetos, nuevas, más cantadas) + búsqueda, con las listas primero."""
+    """Lo que se ve: filtro + artista + orden + búsqueda (en título, artista y tonalidad), con las listas primero.
+
+    El texto de búsqueda de cada tema se arma una sola vez: buscar entre cientos de temas no traba la pantalla."""
 
     countChanged = Signal()
+    artistsChanged = Signal()
+    SORTS = {"artist": "Artista", "title": "Título", "new": "Recientes", "top": "Más tocadas", "length": "Duración"}
 
     def __init__(self, app: "App"):
         super().__init__(app)
         self.app = app
-        self.mode, self.words = "all", []
+        self.mode, self.words, self.artist, self.order = "all", [], "", "artist"
+        self._hay: dict[int, str] = {}
         self.setSourceModel(app.model)
         self.setDynamicSortFilter(True)
         self.sort(0)
         for s in (self.rowsInserted, self.rowsRemoved, self.modelReset, self.layoutChanged):
             s.connect(self.countChanged)
+        app.model.modelReset.connect(self._forget)
 
     count = Property(int, lambda s: s.rowCount(), notify=countChanged)
+    filterName = Property(str, lambda s: s.mode, notify=countChanged)
+    artistName = Property(str, lambda s: s.artist, notify=countChanged)
+    orderName = Property(str, lambda s: s.order, notify=countChanged)
+    sorts = Property("QVariant", lambda s: [{"v": k, "t": v} for k, v in s.SORTS.items()], constant=True)
+
+    @Property("QVariant", notify=artistsChanged)
+    def artists(self) -> list[dict]:
+        seen: dict[str, list] = {}
+        for x in self.app.songs_by_id.values():
+            a = (x.get("artist") or "").strip()
+            if a:
+                k = plain(a)
+                seen.setdefault(k, [a, 0])[1] += 1
+        return [{"v": "", "t": "Todos los artistas"}] + [{"v": k, "t": f"{v[0]} ({v[1]})"}
+                                                         for k, v in sorted(seen.items())]
+
+    def _forget(self) -> None:
+        self._hay.clear()
+        self.artistsChanged.emit()
+
+    def touched(self, sid: int) -> None:
+        if self._hay.pop(sid, None) is not None:
+            self.artistsChanged.emit()
 
     def song(self, row: int) -> dict:
         return self.app.songs_by_id[self.app.model.ids[row]]
 
+    def hay(self, s: dict) -> str:
+        h = self._hay.get(s["id"])
+        if h is None:
+            h = self._hay[s["id"]] = plain(f"{s['title']} {s['artist']} {s['track']} {s.get('song_key') or ''}")
+        return h
+
     def filterAcceptsRow(self, row: int, parent: QModelIndex) -> bool:
         s = self.song(row)
-        if (self.mode == "fav" and not s["favorite"]) or (self.mode == "duet" and not s["duet"]):
+        m = self.mode
+        if (m == "fav" and not s["favorite"]) or (m == "duet" and not s["duet"]) \
+                or (m == "chords" and s.get("chords") not in ("web", "audio")) \
+                or (m == "web" and s.get("chords") != "web") or (m == "wip" and s["status"] == "ready"):
             return False
-        hay = plain(f"{s['title']} {s['artist']} {s['track']}")
+        if self.artist and plain(s.get("artist") or "").strip() != self.artist:
+            return False
+        if not self.words:
+            return True
+        hay = self.hay(s)
         return all(w in hay for w in self.words)
 
     def lessThan(self, a: QModelIndex, b: QModelIndex) -> bool:
@@ -121,12 +164,28 @@ class SongView(QSortFilterProxyModel):
 
     def _key(self, s: dict) -> tuple:
         name = plain(f"{s['artist']} {s['track'] or s['title']}")
-        first = {"new": -s["created_at"], "top": -s["play_count"]}.get(self.mode, -s["favorite"])
+        o = self.order
+        if self.mode in ("new", "top"):
+            o = self.mode
+        first = {"new": -s["created_at"], "top": -s["play_count"], "length": s.get("duration") or 0,
+                 "title": plain(s["track"] or s["title"])}.get(o, -s["favorite"])
         return (0 if s["status"] == "ready" else 1, first, name, s["id"])
 
     @Slot(str, str)
     def show(self, mode: str, text: str) -> None:
         self.mode, self.words = mode, plain(text).split()
+        self.invalidate()
+        self.countChanged.emit()
+
+    @Slot(str)
+    def setArtist(self, a: str) -> None:
+        self.artist = a
+        self.invalidate()
+        self.countChanged.emit()
+
+    @Slot(str)
+    def setOrder(self, o: str) -> None:
+        self.order = o if o in self.SORTS else "artist"
         self.invalidate()
         self.countChanged.emit()
 
@@ -182,6 +241,10 @@ class Lobby(QObject):
     hasBacking = Property(bool, lambda s: bool(s.d and "lead" in s.d["info"]["stems"]), notify=changed)
     hasDuet = Property(bool, lambda s: bool(s.d and s.d["duet"]), notify=changed)
     warnings = Property("QVariant", lambda s: s._warn(), notify=changed)
+    instrument = Property(str, lambda s: s.opts.get("instrument", "voz"), notify=changed)
+    practicing = Property(bool, lambda s: s.opts.get("instrument", "voz") != "voz", notify=changed)
+    chordInfo = Property("QVariant", lambda s: s._chord_preview(), notify=changed)
+    stemMix = Property("QVariant", lambda s: s._mix(), notify=changed)
 
     # ---- abrir / cerrar ----
     @Slot(int)
@@ -192,12 +255,17 @@ class Lobby(QObject):
             return
         self.d, self.ready = None, False
         o = self.song.get("options") or {}
+        inst = app.local.get("instrument") or app.prefs.get("instrument", "voz")
         self.opts = {"key": o.get("key", 0), "tempo": o.get("tempo", 1.0), "preset": o.get("preset", "karaoke"),
                      "guide": o.get("guide", app.prefs["guide_default"]), "start": o.get("start", 0), "split": "auto",
-                     "relay": "stanza", "video": o.get("video", True)}
+                     "relay": "stanza", "video": o.get("video", True),
+                     "instrument": inst if inst in INSTRUMENTS else "voz", "capo": int(o.get("capo", 0)),
+                     "metronome": bool(app.local.get("metronome", False))}
         app.mics.refresh()
         self._fill()
         app.detail(sid, self._got, fresh=True)
+        if not self.song.get("chords") and self.song.get("status") == "ready" and self.song.get("done", 1):
+            app.api("POST", f"/api/songs/{sid}/chords", {"urgent": True}, lambda _: None, lambda _: None)
         self._use()
         self._meter.start()
         self.prepare()
@@ -262,7 +330,7 @@ class Lobby(QObject):
         return {"mode": item["mode"], "slots": slots, "key": o.get("key", 0), "tempo": o.get("tempo", 1.0),
                 "start": o.get("start", 0), "preset": o.get("preset", "karaoke"),
                 "guide": o.get("guide", app.prefs["guide_default"]), "split": "auto", "relay": "stanza",
-                "video": o.get("video", True)}
+                "video": o.get("video", True), "instrument": "voz", "capo": int(o.get("capo", 0))}
 
     # ---- lo que se ve ----
     def _slot_view(self) -> list[dict]:
@@ -309,8 +377,44 @@ class Lobby(QObject):
             out.append({"v": cur, "t": f"Desde {fmt_time(cur)}"})
         return out
 
+    def _mix(self) -> dict:
+        """La mezcla para ensayar con este instrumento (la última que se usó, o la de fábrica)."""
+        inst = self.opts.get("instrument", "voz")
+        saved = (self.app.local.get("mixes") or {}).get(inst)
+        return {**practice_mix(inst, float(self.opts.get("guide", 0.15))), **(saved or {})}
+
+    @Slot(str, float)
+    def setStem(self, name: str, v: float) -> None:
+        inst = self.opts.get("instrument", "voz")
+        self.app.local.setdefault("mixes", {}).setdefault(inst, {})[name] = round(v, 3)
+        self.app.save_local()
+        self.changed.emit()
+
+    @Slot()
+    def resetStems(self) -> None:
+        (self.app.local.get("mixes") or {}).pop(self.opts.get("instrument", "voz"), None)
+        self.app.save_local()
+        self.changed.emit()
+
+    def _chord_preview(self) -> dict:
+        if not self.d:
+            return {"ok": False, "state": "loading"}
+        data = self.d.get("acordes")
+        st = self.song.get("chords") or ""
+        if not data:
+            return {"ok": False, "state": "none" if st == "none" else "busy" if self.song.get("status") == "ready"
+                    else "wait"}
+        ch = Chords(data, int(self.opts.get("key", 0)), int(self.opts.get("capo", 0)),
+                    self.app.prefs.get("chord_names") == "latin")
+        v = ch.view()
+        return {"ok": ch.ok, "state": "ok", "key": v["key"], "bpm": v["bpm"], "shapes": list(v["shapes"].values())[:8],
+                "source": v["source"], "suggestedCapo": int((data.get("sheet") or {}).get("capo") or 0),
+                "count": len(v["shapes"])}
+
     def _warn(self) -> list[str]:
         app, out = self.app, []
+        if self.opts.get("instrument", "voz") != "voz":
+            return out
         nomic = app.local.get("nomic", False)
         used = [s["source"] for s in self.slots if s["source"] != "none"]
         if app.mode == "versus":
@@ -350,6 +454,10 @@ class Lobby(QObject):
         self.changed.emit()
 
     def _use(self) -> None:
+        if self.opts.get("instrument", "voz") != "voz":  # ensayando no se abre ningún micrófono
+            self.app.mics.use([])
+            self.app.apply_voice()
+            return
         self.app.mics.use([s["source"] for s in self.slots])
         self.app.apply_voice()
 
@@ -424,14 +532,24 @@ class Lobby(QObject):
             self.ready, self.msg, self.p = False, "…", 0.0
             self.goChanged.emit()
             self._again.start()
-        if k not in ("split", "relay"):
+        if k == "instrument":
+            self.app.local["instrument"] = v
+            self.app.save_local()
+            if v != "voz" and self.app.mode != "solo":
+                self.setMode("solo")
+            self._use()
+        elif k == "metronome":
+            self.app.local["metronome"] = v
+            self.app.save_local()
+        if k not in ("split", "relay", "instrument", "metronome"):
             self._save.start()
         self.changed.emit()
 
     def _save_opts(self) -> None:
         o = self.opts
         self.app.api("PATCH", f"/api/songs/{self.song['id']}",
-                     {"options": {k: o[k] for k in ("key", "tempo", "preset", "guide", "start", "video")}}, self.app.upsert)
+                     {"options": {k: o[k] for k in ("key", "tempo", "preset", "guide", "start", "video", "capo")}},
+                     self.app.upsert)
 
     # ---- cargar mientras se eligen jugadores: al tocar "cantar" arranca al instante ----
     def prepare(self) -> None:
@@ -459,8 +577,15 @@ class Lobby(QObject):
             return False
         self._remember()
         o = self.opts
-        setup = {"mode": self.app.mode, "slots": [dict(s) for s in self.slots],
-                 **{k: o[k] for k in ("key", "tempo", "start", "preset", "guide", "split", "relay", "video")}}
+        inst = o.get("instrument", "voz")
+        slots = [dict(s) for s in self.slots]
+        if inst != "voz":
+            slots = [{**slots[0], "source": "none"}]
+        setup = {"mode": self.app.mode if inst == "voz" else "solo", "slots": slots,
+                 **{k: o[k] for k in ("key", "tempo", "start", "preset", "guide", "split", "relay", "video", "instrument",
+                                      "capo", "metronome")}}
+        if inst != "voz" and o["preset"] == "karaoke":
+            setup["mix"] = self._mix()
         self.app.room.send({"type": "play_now", "song_id": self.song["id"], "mode": self.app.mode, "setup": setup,
                             "players": [s["player_id"] for s in self.slots if s["player_id"]]})
         return True
@@ -501,6 +626,7 @@ class App(QObject):
         self.mix: dict[str, Any] = {**J.preset_mix("karaoke"), "master": 1.0, "preset": "karaoke"}
         self._mix_out: dict[str, Any] = {}
         self._details: dict[int, dict] = {}
+        self._views: dict[int, dict] = {}
         self._first_room = True
         self._pad = ("", 0)
         self.sound_ok = False
@@ -565,6 +691,7 @@ class App(QObject):
     modeName = Property(str, lambda s: s.mode, notify=modeChanged)
     modes = Property("QVariant", lambda s: [{"id": k, **v} for k, v in J.MODES.items()], constant=True)
     presets = Property("QVariant", lambda s: [{"v": k, "t": t} for k, t in J.MIX_PRESETS.items()], constant=True)
+    instruments = Property("QVariant", lambda s: [{"id": k, **v} for k, v in INSTRUMENTS.items()], constant=True)
     online = Property(bool, lambda s: s.room.ok, notify=onlineChanged)
     padKind = Property(str, lambda s: s._pad[0], notify=padChanged)
     padCount = Property(int, lambda s: s._pad[1], notify=padChanged)
@@ -596,6 +723,13 @@ class App(QObject):
         return {"queue": [item(q) for q in r["queue"] if q.get("song")], "ranking": r["ranking"], "recent": [
             {**x, "track": x["track"] or x["title"]} for x in r["recent"]], "phones": [m["name"] for m in r["mics"]]}
 
+    def cached_view(self, sid: int) -> dict:
+        """La vista de un tema se arma una vez (antes se armaba de nuevo por cada dato que pedía cada tarjeta)."""
+        v = self._views.get(sid)
+        if v is None:
+            v = self._views[sid] = self.view(self.songs_by_id[sid])
+        return v
+
     def view(self, s: dict) -> dict:
         """Lo que necesita la pantalla de un tema."""
         sid = s["id"]
@@ -616,7 +750,8 @@ class App(QObject):
                 "refining": ready and not s.get("done", 1), "duration": fmt_time(s.get("duration")),
                 "seconds": float(s.get("duration") or 0), "source": s.get("source") or "", "error": s.get("error") or "",
                 "plays": int(s.get("play_count") or 0), "language": (s.get("language") or "").upper(),
-                "key": int((s.get("options") or {}).get("key") or 0)}
+                "key": int((s.get("options") or {}).get("key") or 0), "chords": s.get("chords") or "",
+                "bpm": int(round(float(s.get("bpm") or 0))), "songKey": s.get("song_key") or ""}
 
     def song_folder(self, sid: int) -> str:
         return str(self.s.song_dir(sid))
@@ -677,6 +812,7 @@ class App(QObject):
     def refresh_songs(self) -> None:
         def got(v: list) -> None:
             self.songs_by_id = {s["id"]: s for s in v}
+            self._views.clear()
             self.model.reset()
             self.busyChanged.emit()
 
@@ -688,6 +824,8 @@ class App(QObject):
         sid = song["id"]
         old = self.songs_by_id.get(sid, {})
         self.songs_by_id[sid] = {**old, **song}
+        self._views.pop(sid, None)
+        self.view_model.touched(sid)
         self.model.upsert(sid)
         if old and old.get("status") not in (None, "ready") and song["status"] == "ready":
             self.toast(f"Lista para cantar: {song.get('track') or song.get('title')}")
@@ -695,6 +833,9 @@ class App(QObject):
             self.songReady.emit(sid)
         if old.get("rev") != song.get("rev"):
             self._details.pop(sid, None)
+            if self.lobby.song.get("id") == sid:  # llegaron los acordes (o la letra) mientras se prepara el tema
+                self.lobby.song = self.songs_by_id[sid]
+                self.detail(sid, self.lobby._got, fresh=True)
         self.busyChanged.emit()
         self.loader.song_changed(self.songs_by_id[sid])
         self.stage.song_changed(self.songs_by_id[sid])
@@ -713,11 +854,12 @@ class App(QObject):
                 return {}
 
         lines, pitch = read("lyrics.json").get("lines") or [], read("pitch.json") or None
+        acordes = read("acordes.json") or None
         ch = sorted(J.chorus_set(lines))
         old = self._details.get(sid, {})
         d = {"info": self.files(sid), "lines": lines, "pitch": pitch, "scores": old.get("scores", []),
              "duet": any(x.get("part") == "b" for x in lines), "chorus": lines[ch[0]]["start"] if ch else None,
-             "difficulty": J.song_difficulty(pitch, lines)}
+             "difficulty": J.song_difficulty(pitch, lines), "acordes": acordes}
         self._details[sid] = d
         if fresh:  # para cantar no hacen falta los récords: no se espera a nadie
             QTimer.singleShot(0, lambda: cb(d))
@@ -819,10 +961,12 @@ class App(QObject):
         elif kind == "song":
             self.upsert(m["song"])
         elif kind == "deleted":
-            self.songs_by_id.pop(m["song_id"], None) if m["song_id"] not in self.model.ids else None
-            if m["song_id"] in self.model.ids:
-                self.model.drop(m["song_id"])
-                self.songs_by_id.pop(m["song_id"], None)
+            sid = m["song_id"]
+            self.model.drop(sid)  # primero sale de la lista y después se olvida (si no, la lista lo busca y falla)
+            self.songs_by_id.pop(sid, None)
+            self._views.pop(sid, None)
+            self._details.pop(sid, None)
+            self.view_model.touched(sid)
             self.busyChanged.emit()
         elif kind == "control":
             self.stage.control(m.get("action") or "", float(m.get("value") or 0))
@@ -895,6 +1039,9 @@ class App(QObject):
         if self.prefs.get(k) == v:
             return
         self.prefs[k] = self._pref_out[k] = v
+        if k == "instrument":  # el de siempre manda sobre el último que se eligió
+            self.local.pop("instrument", None)
+            self.save_local()
         self._apply_prefs()
         self._pref_t.start()
 
@@ -1025,6 +1172,11 @@ class App(QObject):
     @Slot(int)
     def forget(self, sid: int) -> None:
         self._details.pop(sid, None)
+
+    @Slot(int, str, bool)
+    def redoChords(self, sid: int, url: str, offline: bool) -> None:
+        self.api("POST", f"/api/songs/{sid}/chords", {"url": url, "offline": offline},
+                 lambda _: self.toast("Sacando los acordes de nuevo…"))
 
     @Slot(str, result=str)
     def qr(self, target: str) -> str:

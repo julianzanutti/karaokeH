@@ -60,6 +60,10 @@ MIGRATIONS = {
         "avail": "REAL NOT NULL DEFAULT 0",  # si se puede cantar a medio hacer: segundos de voz listos (0 = todo)
         "done": "INTEGER NOT NULL DEFAULT 1",  # 0 = todavía falta algún retoque (batería, coros...)
         "rev": "INTEGER NOT NULL DEFAULT 0",  # cambia cuando cambian la letra o las notas
+        # 3.2: para músicos
+        "chords": "TEXT NOT NULL DEFAULT ''",  # '' sin analizar | web (cifrado de internet) | audio | none
+        "bpm": "REAL NOT NULL DEFAULT 0",
+        "song_key": "TEXT NOT NULL DEFAULT ''",  # tonalidad, ej. "Bm"
     },
     "players": {
         "avatar": "TEXT NOT NULL DEFAULT ''",
@@ -75,7 +79,7 @@ MIGRATIONS = {
 SONG_FIELDS = {
     "url", "title", "artist", "track", "duration", "thumbnail", "status", "progress", "stage", "error",
     "lyrics_source", "lyrics_offset", "language", "favorite", "play_count", "last_played", "youtube_id",
-    "options", "duet", "source", "avail", "done", "rev",
+    "options", "duet", "source", "avail", "done", "rev", "chords", "bpm", "song_key",
 }
 PLAYER_COLORS = ["#ff3d7f", "#3dd6ff", "#ffd23d", "#5dff9b", "#b43dff", "#ff8a3d", "#3dffb4", "#ff3df2"]
 AVATARS = ["🎤", "🎸", "🥁", "🎹", "🎷", "🦊", "🐱", "🐸", "🦄", "🐙", "👽", "🤖", "🔥", "⭐", "🌈", "💎"]

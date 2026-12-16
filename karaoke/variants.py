@@ -23,7 +23,7 @@ _locks_guard = threading.Lock()
 
 def normalize(key: int, tempo: float) -> tuple[int, float]:
     key = max(-6, min(6, int(round(key))))
-    tempo = max(0.7, min(1.3, round(float(tempo) / 0.05) * 0.05))
+    tempo = max(0.5, min(1.3, round(float(tempo) / 0.05) * 0.05))  # 50 %: para sacar un tema de a poco
     return key, round(tempo, 2)
 
 

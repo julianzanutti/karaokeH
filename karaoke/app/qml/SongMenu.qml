@@ -8,10 +8,11 @@ Dialog {
     function load() { v = app.songInfo(sid); heading = v.title }
     Component.onCompleted: load()
     component Opt: Btn { width: parent.width; size: 28 }
-    Opt { text: "Cantar"; icon: 0xE720; primary: true; preferred: true; visible: !!m.v && m.v.ready; onActivated: { m.done(undefined); ui.sing(m.sid) } }
+    Opt { text: "Cantar o tocar"; icon: 0xE720; primary: true; preferred: true; visible: !!m.v && m.v.ready; onActivated: { m.done(undefined); ui.sing(m.sid) } }
     Opt { text: "Reintentar"; icon: 0xE72C; primary: true; preferred: true; visible: !!m.v && m.v.status === "error"; onActivated: { app.call("POST", "/api/songs/" + m.sid + "/retry", {}, () => {}); m.done(undefined) } }
     Opt { text: "Sumar a la cola"; icon: 0xE710; visible: !!m.v && m.v.status !== "error"; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("PickPlayer", { heading: "¿Quién la canta?", reply: r => { if (r !== undefined) { app.send({ type: "enqueue", song_id: id, players: r ? [r] : [], mode: "solo" }); app.toast("Anotado en la cola") } } }) } }
     Opt { text: m.v && m.v.favorite ? "Quitar de favoritas" : "Marcar como favorita"; icon: m.v && m.v.favorite ? 0xE735 : 0xE734; onActivated: app.call("POST", "/api/songs/" + m.sid + "/favorite", { on: !m.v.favorite }, () => m.load()) }
+    Opt { text: "Acordes y cifrado"; icon: 0xE8D6; visible: !!m.v && m.v.ready; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Acordes", { sid: id }) } }
     Opt { text: "Editar letra, partes y sonido"; icon: 0xE70F; onActivated: { const id = m.sid; m.done(undefined); ui.go("Editor", { sid: id }) } }
     Opt { text: "Sorpresa"; icon: 0xE8B1; onActivated: { const id = app.randomSong(); m.done(undefined); if (id > 0) { app.sfx("fanfare"); ui.lastSong = id; ui.sing(id) } } }
 }

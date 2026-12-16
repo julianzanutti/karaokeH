@@ -55,6 +55,14 @@ DEFAULTS: dict[str, Any] = {
     "line_ratings": True,
     "golden_notes": True,
     "results_screen": True,
+    # músicos
+    "instrument": "voz",
+    "chord_names": "american",
+    "chords_online": True,
+    "chords_in_karaoke": False,
+    "count_in": True,
+    "metronome_volume": 0.7,
+    "lefty": False,
     # rendimiento
     "separation": "alta",
     "backing_vocals": False,
@@ -76,6 +84,8 @@ CHOICES: dict[str, set] = {
     "separation": {"alta", "rapida"},
     "max_height": {480, 720, 1080},
     "whisper_model": {"large-v3", "large-v3-turbo"},
+    "instrument": {"voz", "guitarra", "piano", "bajo", "bateria"},
+    "chord_names": {"american", "latin"},
 }
 RANGES: dict[str, tuple[float, float]] = {
     "lyrics_size": (0.6, 1.8),
@@ -89,6 +99,7 @@ RANGES: dict[str, tuple[float, float]] = {
     "phone_delay": (0.0, 0.6),
     "tv_delay": (0.0, 0.5),
     "noise_gate": (0.0, 1.0),
+    "metronome_volume": (0.0, 1.0),
 }
 APPLIED_TO_SETTINGS = ("separation", "max_height", "whisper_model")
 

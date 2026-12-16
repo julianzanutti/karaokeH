@@ -11,7 +11,7 @@ Page {
             Btn { preferred: true; visible: p.q.length > 0; text: "Empezar"; icon: 0xE768; primary: true; anchors.verticalCenter: parent.verticalCenter; onActivated: app.nextInQueue() }
             Btn { visible: p.q.length > 1; text: "Vaciar"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.ask("¿Vaciar la cola?", "Se sacan los " + p.q.length + " temas anotados.", "Vaciar", true, () => app.send({ type: "clear" })) } }
         Column { visible: !p.q.length; spacing: Theme.px(22)
-            T { text: "Se anotan desde el celular, o desde «Cantar» con el menú de cada tema."; size: 28; color: Theme.soft }
+            T { text: "Se anotan desde el celular, o desde «Temas» con el menú de cada tema."; size: 28; color: Theme.soft }
             Btn { preferred: true; text: "Sumar celulares"; icon: 0xE8EA; primary: true; onActivated: ui.dialog("Phones") } }
         ListView {
             id: l

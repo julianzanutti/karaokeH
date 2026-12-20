@@ -3,7 +3,7 @@
 #
 #   bash instalador/mac/armar_mac.sh
 #
-# Corre en una Mac (o en GitHub Actions, macos-14). Hace falta uv y las herramientas de línea de comandos de Xcode.
+# Corre en una Mac (o en GitHub Actions, macos-15). Hace falta uv y las herramientas de línea de comandos de Xcode.
 # A diferencia de Windows, todo va adentro (PyTorch para Mac pesa poco): no hay que preparar nada la primera vez.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

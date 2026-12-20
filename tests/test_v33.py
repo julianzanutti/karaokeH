@@ -29,8 +29,12 @@ def test_play_now_and_genre(tmp_path):
         app.state.db.update_song(a, status="ready")
         with c.websocket_connect("/ws") as ws:
             assert ws.receive_json()["type"] == "room"
-            # nada sonando: arranca ya
+            # nada sonando: va primera y la tele la arranca sola (nunca le pisa la pantalla a nadie)
             ws.send_json({"type": "play", "song_id": a, "player_id": p["id"], "players": [p["id"]]})
+            assert "unos segundos" in ws.receive_json()["text"]
+            st = ws.receive_json()
+            assert st["now"] is None and [q["song_id"] for q in st["queue"]] == [a]
+            ws.send_json({"type": "next"})  # lo que hace la tele al terminar el aviso de 5 s
             st = ws.receive_json()
             assert st["now"]["song_id"] == a and st["now"]["player"]["name"] == "Marisa"
             # ya suena algo: queda primera en la cola, con aviso

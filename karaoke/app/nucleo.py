@@ -750,6 +750,8 @@ class App(QObject):
 
     @Slot(bool)
     def setIdle(self, on: bool) -> None:
+        if on and not self.idle:
+            self._snoozed = None  # "Esperar" vale hasta salir de Temas: al volver se vuelve a avisar
         self.idle = on
         self._check_auto()
 

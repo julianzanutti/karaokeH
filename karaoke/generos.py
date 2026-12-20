@@ -4,6 +4,7 @@ Son pocos géneros y en castellano, pensados para una noche de karaoke en Argent
 from __future__ import annotations
 
 import json
+import re
 import logging
 import unicodedata
 import urllib.parse
@@ -62,11 +63,17 @@ def by_artist(artist: str) -> str:
     a = plain(artist)
     if not a:
         return ""
+    # el nombre entero, o seguido de otro artista ("Soda Stereo feat. ...", "Los Palmeras, ..."); un nombre de varias
+    # palabras también adentro ("La Mona Jiménez"). Nunca un pedazo: "Selena Gomez" no es Selena, ni "Camila Cabello" Camila.
+    parts = [p.strip() for p in re.split(r",|&|\+|/| feat\.? | ft\.? | featuring ", a)]
     for genre, names in ARTISTS.items():
         for n in names:
-            if a == n or a.startswith(n + " ") or a.startswith(n + ",") or f" {n}" in f" {a}" and len(n) > 5:
+            if n in parts or (" " in n and len(n) > 5 and f" {n} " in f" {a} "):
                 return genre
     return ""
+
+
+ITUNES = {plain(k): v for k, v in ITUNES.items()}  # iTunes en castellano trae tildes: se comparan sin ellas
 
 
 def from_itunes(artist: str, track: str, timeout: float = 6) -> str:

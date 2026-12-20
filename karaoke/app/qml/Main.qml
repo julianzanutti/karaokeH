@@ -62,8 +62,9 @@ Window {
 
     // ---------------------------------------------------------------- teclado y mando: todo pasa por acá
     function act(a) {
-        if (upNext.visible && (a === "back" || a === "start")) { if (a === "back") app.waitUpNext(); else app.playUpNext(); return }
         const s = Nav.scope()
+        // el aviso "Le toca a..." responde solo si no hay un cuadro abierto encima (si no, Atrás cierra el cuadro)
+        if (upNext.visible && s === loader.item && (a === "back" || a === "start")) { if (a === "back") app.waitUpNext(); else app.playUpNext(); return }
         if (s && s.input && s.input(a)) return
         if (a === "up" || a === "down" || a === "left" || a === "right") Nav.move(a)
         else if (a === "ok") Nav.ok()

@@ -911,12 +911,13 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         elif kind == "play":  # desde el celular: "cantar ahora". Si no suena nada arranca ya; si no, va primera en la cola
             song = need_song(int(msg["song_id"]))
             it = room.item(song["id"], msg.get("players"), msg.get("mode", "solo"), msg.get("player_id"))
-            if room.now is None and song["status"] == "ready":
-                room.now = it
-            else:
-                room.queue.insert(0, it)
-                await ws.send_text(json.dumps({"type": "notice", "text": "Queda primera: arranca cuando termine el tema que suena"
-                                               if room.now else "Se está preparando: arranca apenas esté lista"}, ensure_ascii=False))
+            # va primera en la cola y la tele la arranca sola (con el aviso de 5 s) cuando está en Temas: así nunca
+            # interrumpe a alguien que está eligiendo, en Ajustes o viendo el puntaje
+            room.queue.insert(0, it)
+            text = ("Queda primera: arranca cuando termine el tema que suena" if room.now else
+                    "Se está preparando: arranca apenas esté lista" if song["status"] != "ready" else
+                    "Va primera: arranca en la tele en unos segundos")
+            await ws.send_text(json.dumps({"type": "notice", "text": text}, ensure_ascii=False))
         elif kind == "clear":
             room.queue = []
         elif kind == "dequeue":

@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -72,6 +73,7 @@ class Brain:
         self.mic_port = free_port(max(s.mic_port, self.port + 1)) if s.mic_port else 0
         self.proc: subprocess.Popen | None = None
         self._job = None
+        self.started = 0.0
 
     def start(self) -> None:
         logs = self.s.data_dir / "logs"
@@ -94,9 +96,20 @@ class Brain:
                 [str(exe), "-m", "karaoke", "--port", str(self.port), "--mic-port", str(self.mic_port)],
                 cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=f, creationflags=flags)
         self._job = _tie_to_us(self.proc)
+        self.started = time.time()
 
     def alive(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
+
+    def should_restart(self) -> bool:
+        """Se cayó y hay que prenderlo de nuevo. Si salió porque ya hay otro cerebro con la misma biblioteca (código 4),
+        se reintenta cada 30 s y no cada 3 (el otro puede tardar en cerrarse)."""
+        if self.alive():
+            return False
+        code = self.proc.poll() if self.proc else None
+        if code == 4 and time.time() - self.started < 30:
+            return False
+        return True
 
     def stop(self) -> None:
         if self.alive():

@@ -224,7 +224,7 @@ Item {
 
     // ---------------------------------------------------------------- cargando y 3, 2, 1
     Rectangle {
-        anchors.fill: parent; visible: sv.st.status === "loading" || sv.st.status === "count"; color: "#a00b0711"
+        anchors.fill: parent; visible: (sv.st.status === "loading" || sv.st.status === "count") && !sv.st.loopCounting; color: "#a00b0711"
         Column {
             anchors.centerIn: parent; spacing: Theme.px(26); width: parent.width * 0.8
             Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: Theme.px(40); Repeater { model: sv.players; T { required property var modelData; text: modelData.avatar + " " + modelData.name; title: true; size: 50; color: modelData.color } } }
@@ -236,6 +236,10 @@ Item {
                 T { id: cn; visible: sv.st.status === "count" && sv.count > 0; anchors.centerIn: parent; text: sv.count; title: true; size: 230; color: Theme.accent; NumberAnimation on scale { id: countA; from: 1.7; to: 1; duration: 420; easing.type: Easing.OutCubic } } }
         }
     }
+
+    // cuenta antes de cada vuelta de la parte que se repite: solo el número, sin tapar los acordes
+    T { visible: sv.st.status === "count" && sv.st.loopCounting && sv.count > 0; anchors { right: parent.right; bottom: parent.bottom; rightMargin: Theme.px(70); bottomMargin: Theme.px(90) }
+        text: sv.count; title: true; size: 150; color: Theme.gold; style: Text.Outline; styleColor: "#a0000000" }
 
     // ---------------------------------------------------------------- pausa
     Rectangle {

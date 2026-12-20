@@ -1,9 +1,12 @@
-"""El aviso de versión nueva en la pantalla: mira, pregunta, baja y deja al instalador trabajando."""
+"""El aviso de versión nueva en la pantalla: mira, pregunta, baja y deja al instalador trabajando. Y después de
+actualizar, las novedades de la versión (karaoke/cambios.json), una vez sola; siempre a mano en Ajustes."""
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
@@ -19,6 +22,7 @@ class News(QObject):
     _result = Signal(object, bool)  # lo que encontró (o un error), si lo pidió alguien
     _step = Signal(float)
     _ready = Signal(object)
+    showNotes = Signal()  # se acaba de actualizar: mostrar qué hay de nuevo
 
     def __init__(self, app: QObject):
         super().__init__(app)
@@ -33,7 +37,26 @@ class News(QObject):
     button = Property(str, lambda s: s.busy or ("Actualizar" if s.new else "Buscar"), notify=changed)
     text = Property(str, lambda s: f"Versión nueva: {s.new['version']}" if s.new else "Actualizaciones", notify=changed)
 
+    history = Property("QVariant", lambda s: s._history(), constant=True)
+    version = Property(str, lambda s: __version__, constant=True)
+
+    @staticmethod
+    def _history() -> list[dict]:
+        try:
+            return json.loads((Path(__file__).resolve().parent.parent / "cambios.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
     def start(self) -> None:
+        loc = self.app.local
+        seen = loc.get("seen_version")
+        if seen != __version__:
+            # sin versión anotada pero con ajustes guardados = venía de una versión de antes de las novedades
+            updated = bool(seen) or any(k != "seen_version" for k in loc)
+            loc["seen_version"] = __version__
+            self.app.save_local()
+            if updated and self._history():
+                QTimer.singleShot(1500, self.showNotes.emit)
         if actualizar.installed():
             QTimer.singleShot(8000, lambda: self._check(False))  # después de abrir: no demora el arranque
 

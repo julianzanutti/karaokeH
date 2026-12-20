@@ -100,6 +100,7 @@ Page {
         anchors { right: parent.right; rightMargin: Theme.px(64); top: parent.top; topMargin: Theme.px(10); bottom: foot.top }
         width: Theme.px(500); radius: Theme.px(26); color: Theme.panel
         T { id: pt; x: Theme.px(28); y: Theme.px(24); text: "Preparándose"; title: true; size: 32 }
+        Btn { anchors { right: parent.right; rightMargin: Theme.px(20); verticalCenter: pt.verticalCenter } size: 19; icon: 0xE8FD; text: "Ver la cola (F4)"; visible: app.procView.busy; onActivated: ui.openProc() }
         T { visible: !app.preparing.length; anchors { left: pt.left; top: pt.bottom; topMargin: Theme.px(14) } width: parent.width - Theme.px(56); wrapMode: Text.Wrap; size: 23; color: Theme.soft; text: "Nada por ahora. Cada tema nuevo se puede cantar a los pocos segundos: lo que falta se termina mientras cantás." }
         ListView {
             id: pl

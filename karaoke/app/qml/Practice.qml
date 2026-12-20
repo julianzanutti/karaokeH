@@ -28,7 +28,7 @@ Item {
         Chip { visible: !!pv.cv.bpm; text: Math.round(pv.cv.bpm * (pv.st.setupInfo.tempo || 1)) + " bpm" + ((pv.st.setupInfo.tempo || 1) !== 1 ? "  (" + Math.round((pv.st.setupInfo.tempo || 1) * 100) + " %)" : "") }
         Chip { visible: (pv.st.setupInfo.capo || 0) > 0 && pv.inst === "guitarra"; text: "Cejilla " + pv.st.setupInfo.capo }
         Chip { visible: pv.st.metroOn; text: "Metrónomo"; tint: Qt.alpha(Theme.cyan, 0.7) }
-        Chip { visible: pv.st.loopB > 0; text: "Repitiendo"; tint: Qt.alpha(Theme.green, 0.6) }
+        Chip { visible: pv.st.loopB > 0; text: pv.st.loopPass > 0 ? "Repitiendo · vuelta " + (pv.st.loopPass + 1) : "Repitiendo"; tint: Qt.alpha(Theme.green, 0.6) }
     }
     Row { // los 4 pulsos del compás
         id: beats
@@ -127,6 +127,15 @@ Item {
             }
         }
         Rectangle { x: lane.head - width / 2; width: Theme.px(4); height: lane.height; color: "white" }
+    }
+
+    // ---------------------------------------------------------------- notas del ensayo (las que escribió el músico)
+    Rectangle {
+        readonly property string txt: (pv.st.songInfo.options || {}).notes || ""
+        visible: pv.st.practicing && txt !== "" && !pv.sheetMode
+        anchors { right: parent.right; rightMargin: Theme.px(56); top: parent.top; topMargin: Theme.px(330) }
+        width: Math.min(Theme.px(560), nt.implicitWidth + Theme.px(40)); height: nt.implicitHeight + Theme.px(28); radius: Theme.px(18); color: "#c80b0711"
+        T { id: nt; anchors.centerIn: parent; width: Math.min(implicitWidth, Theme.px(520)); text: "📝 " + parent.txt; size: 22; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight }
     }
 
     // ---------------------------------------------------------------- cifrado completo

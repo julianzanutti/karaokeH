@@ -193,6 +193,7 @@ class Stage(QObject):
         self._count_timer.timeout.connect(self._count_step)
         self._count_n = 0
         self._count_ms = 620
+        self._loop_count = False  # la cuenta es la de una vuelta de la parte que se repite
         self._offset_timer = QTimer(self)
         self._offset_timer.setSingleShot(True)
         self._offset_timer.setInterval(1000)
@@ -227,6 +228,8 @@ class Stage(QObject):
     loopA = Property(float, lambda s: -1.0 if s.practice.a is None else s.practice.a, notify=practiceChanged)
     loopB = Property(float, lambda s: -1.0 if s.practice.b is None else s.practice.b, notify=practiceChanged)
     metroOn = Property(bool, lambda s: s.practice.metro, notify=practiceChanged)
+    loopPass = Property(int, lambda s: s.practice.passes, notify=practiceChanged)
+    loopCounting = Property(bool, lambda s: s._loop_count, notify=changed)
 
     @Property("QVariant", notify=linesChanged)
     def bars(self) -> dict:
@@ -269,6 +272,7 @@ class Stage(QObject):
                 "color": J.SLOT_COLORS[k], "difficulty": sl.get("difficulty", "normal"), "source": src,
                 "nomic": src == "none"})
         self.lines, self.perf, self.lanes, self._scores, self._video = [], None, [], [], ""
+        self._loop_count = False
         self.chords, self._chord, self._beat, self._sheet, self._section = Chords(None), -1, (-1, -1), -1, ""
         self._cview = self.chords.view()
         if not item.get("again"):
@@ -393,6 +397,9 @@ class Stage(QObject):
         self._last = time.perf_counter()
         self._set("playing")
         self.syncVideo.emit(self.app.motor.position, True)
+        if self._loop_count:  # cuenta de una vuelta: el tema ya se había contado como tocado
+            self._loop_count = False
+            return
         self.app.api("POST", f"/api/songs/{self.song['id']}/played")
 
     # ---- cada cuadro ----
@@ -416,7 +423,19 @@ class Stage(QObject):
         if pr.looping and pos >= pr.b:
             m.seek(pr.a)
             pr.reset(pr.a)
+            pr.passes += 1
+            self.practiceChanged.emit()
             self._open.clear()
+            ch = self.chords
+            if ch.bpm and self.app.prefs.get("loop_count_in", True):
+                # un compás de cuenta antes de cada vuelta, al tempo del tema: tiempo para volver a la posición
+                m.pause()
+                self.syncVideo.emit(pr.a, False)
+                self._count_n, self._loop_count = 4, True
+                self._count_ms = int(60000 / ch.bpm / float(self.setup.get("tempo", 1) or 1))
+                self._set("count")
+                self._count_step()
+                return
             self.syncVideo.emit(pr.a, True)
             return
         if pr.metro:
@@ -606,6 +625,7 @@ class Stage(QObject):
         elif action == "loop_section":
             span = self.chords.section_span(m.position, m.duration) if not self.practice.looping else None
             self.practice.a, self.practice.b = span if span else (None, None)
+            self.practice.passes = 0
             self.practiceChanged.emit()
             self.app.sfx("toggle")
             if span:

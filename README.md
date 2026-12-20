@@ -21,6 +21,13 @@ Karaoke y **herramienta para ensayar covers**, como aplicación de Windows (y Ma
 - **Mando de PlayStation, Xbox o Switch** (cable o Bluetooth), teclado o mouse. Los dibujos de los botones cambian solos.
 - **Micrófonos de la PC y celulares como micrófono**, con eco, afinador, filtro de ruido y anti-acople.
 - Cada tema se edita: letra, tiempos, partes del dueto, tono, velocidad, dónde empieza y termina, mezcla.
+- **Pistas separadas para tu DAW**: voz principal, coros, batería, bajo y guitarras/teclados en WAV de 24 bits,
+  alineadas a la grilla y con el tempo en el nombre, listas para Ableton Live, FL Studio, Logic, Reaper o Cubase. Si
+  querés, también en MIDI (melodía con la letra, acordes, bajo y batería). De a un tema, de todos, o sola con cada tema
+  nuevo.
+- **Cola de preparación** (botón de arriba o F4, desde cualquier pantalla): los temas se preparan de a uno, enteros
+  (audio, voz, letra, instrumentos y acordes), así una PC justa no se traba. Se ordenan, se pausan, se cancelan, se
+  reintentan y se elige cómo se preparan.
 
 ## Ensayar con un instrumento
 
@@ -33,6 +40,13 @@ Al preparar un tema se elige arriba a la derecha (o con LB / RB): **Voz, Guitarr
   instrumento se baja solo el tuyo. También hay mezclas listas: *Solo batería*, *Batería y bajo*, *Sin bajo*…
 - **Tono y cejilla**: al cambiar el tono los acordes se transportan; con cejilla se muestran las formas que se tocan.
 - **Batería**: los 4 pulsos del compás bien grandes, el número de compás, las partes del tema y el tempo.
+- **Cada músico ensaya distinto**: la batería arranca con metrónomo y sin la batería original; el bajo, sin el bajo y
+  con el bombo más adelante; guitarra y teclado, con sus formas. Lo que cada uno deja en un tema (tono, velocidad,
+  cejilla, desde dónde, metrónomo) se recuerda por tema y por instrumento: el cantante puede tenerlo un tono abajo y el
+  guitarrista en el original sin pisarse.
+- **Repetir una parte con cuenta**: antes de cada vuelta suena un compás de metrónomo para volver a la posición, y se
+  ve en qué vuelta vas.
+- **Notas del ensayo** por tema («en el puente baja», «cejilla 3»), a la vista mientras tocás.
 - Cifrado americano (C D E) o latino (Do Re Mi), diagramas para zurdos: en Ajustes → Músicos.
 
 ## Instalar
@@ -95,7 +109,8 @@ KaraokeH.exe ─► pantalla (karaoke/app, Qt Quick por placa de video)
 
 | | |
 |---|---|
-| `karaoke/pipeline.py` | El camino de un tema: qué va en paralelo, qué se espera y qué se deja para después |
+| `karaoke/pipeline.py` | El camino de un tema y la cola de a uno: qué va en paralelo, qué se espera, pausar y reintentar |
+| `karaoke/daw.py` | Pistas separadas en WAV y MIDI para llevar a un DAW |
 | `karaoke/ia/` | Las redes (RoFormer, HTDemucs, wav2vec2) escritas solo con PyTorch, y sus pesos compactos |
 | `karaoke/ctc.py`, `align.py`, `lyrics.py` | Letra: buscarla, comprobar que sea la del tema, sincronizarla |
 | `karaoke/acordes.py`, `teoria.py` | Acordes: cifrado de internet + pulso y armonía del audio; transportar y dibujar |

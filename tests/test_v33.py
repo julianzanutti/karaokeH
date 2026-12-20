@@ -83,6 +83,8 @@ def test_gpu_keeps_reserve(monkeypatch):
 
 
 def test_song_retries_three_times(tmp_path, monkeypatch):
+    import time
+
     import karaoke.pipeline as P
     from karaoke.config import Settings
     from karaoke.db import DB
@@ -99,12 +101,13 @@ def test_song_retries_three_times(tmp_path, monkeypatch):
     def boom(_sid):
         raise RuntimeError("se cortó internet")
 
+    pl.order = [sid]
     for k in range(3):
+        before = time.time()
         pl._guarded("fetch", sid, boom, sid)
         assert db.get_song(sid)["status"] == "queued" and f"({k + 2} de 4)" in db.get_song(sid)["stage"]
-    import time
-    time.sleep(0.1)
-    assert retried == ["fetch"] * 3
+        assert pl._not_before[sid] >= before and sid in pl.order  # desde la 3.4 espera en la cola, sin timer
+    assert retried == []
     pl._guarded("fetch", sid, boom, sid)  # cuarto intento: ahora sí queda con error
     song = db.get_song(sid)
     assert song["status"] == "error" and "4 intentos" in song["error"]

@@ -10,17 +10,30 @@ from typing import Any
 
 from .. import teoria as K
 
+# Cada músico ensaya distinto: qué se baja de la mezcla, si arranca con metrónomo y qué se le explica. Lo que cada
+# uno toca en un tema (tono, velocidad, cejilla, desde dónde, metrónomo) se recuerda por tema Y por instrumento: el
+# cantante puede tenerlo un tono abajo y el guitarrista en el original sin pisarse.
 INSTRUMENTS: dict[str, dict[str, Any]] = {
     "voz": {"label": "Voz", "icon": "🎤", "desc": "Karaoke: letra, notas y puntaje",
-            "mix": None, "chords": False},
+            "mix": None, "chords": False, "metro": False,
+            "tip": "Cantante: la letra con la voz original de guía (bajala de a poco hasta sacarla) y el tono a tu medida. "
+                   "Repetí la parte que te cuesta con L1/R1 o tocando la línea de tiempo."},
     "guitarra": {"label": "Guitarra", "icon": "🎸", "desc": "Acordes con su forma y el cifrado",
-                 "mix": {"other": 0.25}, "chords": True},
+                 "mix": {"other": 0.25}, "chords": True, "metro": False,
+                 "tip": "Guitarra: el acorde que va y el que viene con su forma, y el cifrado que avanza solo. Las guitarras "
+                        "del tema quedan bajitas para que te escuches."},
     "piano": {"label": "Piano", "icon": "🎹", "desc": "Acordes en el teclado",
-              "mix": {"other": 0.25}, "chords": True},
+              "mix": {"other": 0.25}, "chords": True, "metro": False,
+              "tip": "Teclado: cada acorde dibujado en el teclado, con el bajo a la izquierda. Los teclados y guitarras del "
+                     "tema quedan bajitos."},
     "bajo": {"label": "Bajo", "icon": "🎚", "desc": "La fundamental de cada acorde, sin el bajo",
-             "mix": {"bass": 0.0}, "chords": True},
+             "mix": {"bass": 0.0, "drums": 1.15}, "chords": True, "metro": False,
+             "tip": "Bajo: sin el bajo original, con la fundamental de cada acorde y en qué traste, y la batería un poco "
+                    "más adelante para engancharte con el bombo."},
     "bateria": {"label": "Batería", "icon": "🥁", "desc": "Pulso, compases y partes, sin la batería",
-                "mix": {"drums": 0.0}, "chords": False},
+                "mix": {"drums": 0.0}, "chords": False, "metro": True,
+                "tip": "Batería: sin la batería original, con el metrónomo pegado al pulso del tema, los compases contados y "
+                       "las partes a la vista. Bajá la velocidad para sacar un corte y subila de a poco."},
 }
 STEMS = ("guide", "backing", "drums", "bass", "other")
 
@@ -173,6 +186,7 @@ class Practice:
         self.a: float | None = None
         self.b: float | None = None
         self.metro = False
+        self.passes = 0  # vueltas de la parte que se repite
         self._next = 0.0  # hasta dónde ya se programaron los golpes
 
     def reset(self, t: float) -> None:
@@ -184,6 +198,7 @@ class Practice:
 
     def mark(self, t: float) -> str:
         """Cada toque: A, después B (y repite), y el tercero suelta."""
+        self.passes = 0
         if self.a is None or (self.a is not None and self.b is not None):
             if self.looping:
                 self.a = self.b = None

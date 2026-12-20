@@ -200,6 +200,16 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
             out[k] = v
         elif k in ("_title", "_artist") and isinstance(v, str):
             out[k] = v[:120]
+        elif k == "notes" and isinstance(v, str):  # notas del ensayo ("en el puente baja", "cejilla 3")
+            out[k] = v[:600]
+        elif k == "ensayo" and isinstance(v, dict):  # cómo lo dejó cada instrumento: tono, velocidad, cejilla...
+            out[k] = {}
+            for inst, o in list(v.items())[:8]:
+                if isinstance(inst, str) and isinstance(o, dict):
+                    one = clean_song_options({x: o[x] for x in ("key", "tempo", "start", "end", "capo") if x in o})
+                    if isinstance(o.get("metronome"), bool):
+                        one["metronome"] = o["metronome"]
+                    out[k][inst[:12]] = one
     return out
 
 
@@ -592,8 +602,63 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         need_song(sid)
         db.update_song(sid, status="queued", error="", stage="En cola")
         pipeline.forget_tries(sid)  # a mano: vuelve a tener sus 4 intentos
-        pipeline.enqueue(sid)
-        return db.get_song(sid)
+        pipeline.enqueue(sid, first=True)  # el que se reintenta a mano pasa adelante
+        song = db.get_song(sid)
+        await broadcast({"type": "song", "song": song})
+        return song
+
+    # ---- pistas separadas para un DAW ----
+    @app.post("/api/songs/{sid}/daw")
+    async def export_daw(sid: int, payload: dict = Body(default={})) -> dict[str, Any]:
+        song = need_song(sid)
+        name = song.get("track") or song.get("title") or ""
+
+        def say(p: float, msg: str) -> None:
+            notify({"type": "daw", "song_id": sid, "p": round(p, 3), "text": msg})
+
+        try:
+            out = await asyncio.to_thread(pipeline.export_daw, sid, bool(payload.get("midi")), say)
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+        notify({"type": "daw", "song_id": sid, "p": 1.0, "text": "Listo", "folder": str(out)})
+        return {"folder": str(out), "track": name}
+
+    @app.post("/api/daw/all")
+    async def export_daw_all(payload: dict = Body(default={})) -> dict[str, Any]:
+        ids = [x["id"] for x in db.list_songs(only_ready=True) if x.get("done", 1)]
+        midi = bool(payload.get("midi"))
+
+        def run() -> None:
+            ok = 0
+            for k, sid in enumerate(ids):
+                notify({"type": "daw", "song_id": sid, "p": k / max(1, len(ids)), "text": f"Tema {k + 1} de {len(ids)}"})
+                try:
+                    pipeline.export_daw(sid, midi)
+                    ok += 1
+                except Exception as e:  # noqa: BLE001
+                    log.warning("No se pudieron guardar las pistas de %s: %s", sid, e)
+            notify({"type": "notice", "text": f"Pistas guardadas: {ok} temas en {pipeline.daw_root()}"})
+
+        threading.Thread(target=run, name="karaoke-daw", daemon=True).start()
+        return {"queued": len(ids), "folder": str(pipeline.daw_root())}
+
+    # ---- la cola de preparación (de a un tema): verla, ordenarla, pausarla ----
+    @app.get("/api/proc")
+    def proc_state() -> dict[str, Any]:
+        return pipeline.state()
+
+    @app.post("/api/proc")
+    async def proc_control(payload: dict = Body(...)) -> dict[str, Any]:
+        action = str(payload.get("action") or "")
+        if action not in ("pause", "resume", "now", "top", "up", "down", "pause_all", "resume_all"):
+            raise HTTPException(400, "Acción desconocida")
+        sid = payload.get("song_id")
+        try:
+            sid = int(sid) if sid is not None else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Tema inválido") from None
+        await asyncio.to_thread(pipeline.control, action, sid)
+        return pipeline.state()
 
     @app.patch("/api/songs/{sid}")
     async def edit_song(sid: int, payload: dict = Body(...)) -> dict[str, Any]:
@@ -619,8 +684,9 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     @app.delete("/api/songs/{sid}")
     async def delete(sid: int) -> dict[str, Any]:
         need_song(sid)
+        await asyncio.to_thread(pipeline.stop, sid)  # si se está preparando, se corta primero
         if pipeline.working(sid):
-            raise HTTPException(409, "Se está procesando; esperá a que termine")
+            raise HTTPException(409, "Se está procesando; probá de nuevo en un momento")
         db.delete_song(sid)
         shutil.rmtree(s.song_dir(sid), ignore_errors=True)
         room.queue = [q for q in room.queue if q["song_id"] != sid]

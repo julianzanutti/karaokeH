@@ -19,23 +19,29 @@ Page {
         app.setIdle(true)
     }
     function closed() { app.previewStop(); app.setIdle(false) }
+    // El pedacito suena solo si el mouse está encima del tema (o si se llegó a él moviéndose con el mando o las
+    // flechas). Al abrir la app o la pantalla no suena nada, y apenas el mouse sale del tema se corta.
+    property bool moved: false
     function pick() {
         const id = app.songs.idAt(grid.currentIndex)
+        const want = moved
+        moved = false
         if (id === sid) return
         sid = id
         d = null
-        app.previewStop()
-        if (id > 0) { ui.lastSong = id; settle.restart(); listen.restart() }
+        listen.stop(); app.previewStop()
+        if (id > 0) { ui.lastSong = id; settle.restart(); if (want) listen.restart() }
     }
+    function hush() { listen.stop(); app.previewStop() }
     property bool filled: false
     function refill() { // llegó el catálogo: se para en el último tema (o en el primero)
         if (!filled && grid.count) { filled = true; const r = app.songs.rowOf(ui.lastSong); grid.jump(r >= 0 ? r : 0); Nav.focus(gridBox, true) }
         pick()
     }
     Timer { id: settle; interval: 220; onTriggered: { const id = p.sid; app.songDetail(id, x => { if (p && p.sid === id) p.d = x }) } }
-    Timer { id: listen; interval: 700; onTriggered: app.preview(p.sid) } // el pedacito suena si se queda un rato en el tema
+    Timer { id: listen; interval: 550; onTriggered: app.preview(p.sid) } // el pedacito suena si se queda un rato en el tema
     Connections { target: app.songs; function onCountChanged() { Qt.callLater(p.refill) } }
-    Connections { target: app; function onSongReady(id) { if (id === p.sid) { p.d = null; settle.restart(); listen.restart() } } }
+    Connections { target: app; function onSongReady(id) { if (id === p.sid) { p.d = null; settle.restart() } } }
     function letter(c) { if (/[\wñáéíóú]/i.test(c)) { Nav.focus(q, true); q.text += c } }
     function setGenre(g) { app.songs.setGenre(g); grid.jump(0); Qt.callLater(p.pick) }
     function input(a) {
@@ -136,7 +142,7 @@ Page {
             else if (dir === "right") { if (i % c === c - 1 || i === grid.count - 1) return false; n = i + 1 }
             else if (dir === "up") { if (i < c) return false; n = i - c }
             else if (dir === "down") { n = Math.min(grid.count - 1, i + c); if (Math.floor(n / c) === Math.floor(i / c)) return true }
-            grid.currentIndex = n; app.sfx("move")
+            p.moved = true; grid.currentIndex = n; app.sfx("move")
             return true
         }
         onActivated: p.go()
@@ -182,9 +188,9 @@ Page {
                     T { id: cap; anchors { left: parent.left; right: parent.right; top: cv.bottom; topMargin: Theme.px(8) } text: card.s.title; title: true; size: 21; color: card.sel ? Theme.text : "#e6ddf0" }
                     T { anchors { left: parent.left; right: parent.right; top: cap.bottom; topMargin: Theme.px(1) } text: card.s.status === "error" ? "No se pudo preparar" : card.s.ready ? card.s.artist : card.s.stage; size: 18; color: card.s.status === "error" ? Theme.bad : card.s.ready ? Theme.soft : Theme.accent }
                 }
-                HoverHandler { id: hov; cursorShape: Qt.PointingHandCursor; onHoveredChanged: if (hovered) hoverPick.restart(); else hoverPick.stop() }
-                Timer { id: hoverPick; interval: 160; onTriggered: if (hov.hovered && !card.sel) { Nav.pad = false; Nav.focus(gridBox, true); grid.currentIndex = card.index } }
-                TapHandler { onTapped: { Nav.pad = false; Nav.focus(gridBox, true); if (card.sel) p.go(); else { grid.currentIndex = card.index; app.sfx("move") } } }
+                HoverHandler { id: hov; cursorShape: Qt.PointingHandCursor; onHoveredChanged: { if (hovered) hoverPick.restart(); else { hoverPick.stop(); if (card.sel) p.hush() } } }
+                Timer { id: hoverPick; interval: 160; onTriggered: if (hov.hovered) { if (!card.sel) { Nav.pad = false; Nav.focus(gridBox, true); p.moved = true; grid.currentIndex = card.index } else listen.restart() } }
+                TapHandler { onTapped: { Nav.pad = false; Nav.focus(gridBox, true); if (card.sel) p.go(); else { p.moved = true; grid.currentIndex = card.index; app.sfx("move") } } }
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: { grid.currentIndex = card.index; ui.songMenu(card.s.sid) } }
             }
         }

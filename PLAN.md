@@ -44,6 +44,19 @@ Medido en: i3-8100 (4 núcleos), 16 GB, RTX 3060, programa en un disco mecánico
 - Sin cifrado (solo audio) confunde a veces mayor y menor con la misma fundamental: por eso se prefiere el de internet.
 - La línea de acordes se mueve corriendo una sola tira (un número por cuadro): 60 cuadros por segundo con el cifrado.
 
+## Cola de a un tema y pistas para DAW (3.4)
+
+- **De a un tema, entero** (audio → voz → letra y notas → batería/bajo/resto → acordes) y recién ahí el siguiente: medido
+  con 3 temas reales a la vez, cada uno ~3 a 3,3 min hasta quedar completo y se puede cantar a los 7–87 s. Antes se
+  bajaban varios a la vez y la placa se repartía entre la voz de uno y los retoques de otro.
+- El **cifrado se busca mientras baja el audio** (antes, al final): los acordes salen ~5 s después de los instrumentos.
+- Pausar o "Ahora" cortan en el próximo aviso de avance (2–5 s). Lo terminado queda en el disco; una voz a medio separar
+  se separa de nuevo (no hay forma de retomar la red a la mitad sin perder calidad).
+- **Pistas para DAW**: WAV 24 bits con silencio al principio para que el primer 1 caiga en el compás 2, todo a tempo
+  fijo (lo lee cualquier DAW; un mapa de tempo no lo respeta Ableton). 4 s por tema; con MIDI, 8 s. La batería en MIDI:
+  los golpes fuertes caen todos en el tiempo o el contratiempo del pulso detectado; el bajo: ~71 % de las notas son
+  del acorde que suena (el resto, pasos).
+
 ## Instalador y actualizaciones
 
 - **Instalador chico (25 MB)** y lo pesado se baja en cada PC: PyTorch depende de la placa (cu128 para GTX 16 y RTX, cu126

@@ -130,6 +130,10 @@ Page {
         Column {
             anchors { fill: parent; margins: Theme.px(26) }
             spacing: Theme.px(12)
+            T { // cómo ensaya este músico
+                width: parent.width; size: 20; color: Theme.cyan; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+                text: (app.instruments.find(x => x.id === p.lb.instrument) || { tip: "" }).tip || ""
+            }
             T {
                 width: parent.width; size: 24; color: Theme.soft; wrapMode: Text.Wrap
                 text: p.lb.instrument === "bateria" ? (pane.ci.bpm ? "Pulso: " + pane.ci.bpm + " bpm. Se ven los compases y las partes, con metrónomo si querés." : "Se está buscando el pulso del tema…")
@@ -139,14 +143,15 @@ Page {
             }
             Flow {
                 visible: p.lb.instrument !== "bateria" && pane.ci.state === "ok"
-                width: parent.width; spacing: Theme.px(12); height: Theme.px(p.lb.instrument === "guitarra" ? 168 : 116); clip: true
+                width: parent.width; spacing: Theme.px(12); height: Theme.px(p.lb.instrument === "guitarra" ? 156 : 116); clip: true
                 Repeater { model: pane.ci.shapes || []; ChordShape { required property var modelData; shape: modelData; instrument: p.lb.instrument; unit: 0.56; lefty: app.prefsMap.lefty } }
             }
             T { visible: (pane.ci.suggestedCapo || 0) > 0 && p.lb.instrument === "guitarra" && (p.o.capo || 0) === 0; text: "El cifrado original se toca con cejilla en el " + pane.ci.suggestedCapo + ": elegila a la derecha para ver esas formas."; size: 21; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap }
-            Item { width: 1; height: Theme.px(4) }
             Row { spacing: Theme.px(16)
                 T { text: "Qué se escucha"; title: true; size: 30; anchors.verticalCenter: parent.verticalCenter }
-                Btn { text: "Como venía"; size: 19; onActivated: p.lb.resetStems() } }
+                Btn { text: "Como venía"; size: 19; onActivated: p.lb.resetStems() }
+                T { visible: p.o.preset !== "karaoke"; text: "Manda la mezcla «" + (app.presets.find(x => x.v === p.o.preset) || { t: "" }).t + "»"; size: 19; color: Theme.gold
+                    width: Math.min(implicitWidth, Theme.px(300)); elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter } }
             Grid {
                 columns: 2; columnSpacing: Theme.px(30); rowSpacing: Theme.px(8)
                 Repeater {
@@ -156,8 +161,16 @@ Page {
                         Slide { width: Theme.px(230); height: Theme.px(50); to: 1.5; value: pane.mx[modelData[0]] !== undefined ? pane.mx[modelData[0]] : 1; onChanged: v => p.lb.setStem(modelData[0], v) } }
                 }
             }
-            T { visible: p.o.preset !== "karaoke"; text: "La mezcla «" + (app.presets.find(x => x.v === p.o.preset) || { t: "" }).t + "» de la derecha manda sobre esto."; size: 19; color: Theme.gold }
         }
+    }
+    // ---- notas del ensayo y pistas para un DAW (debajo del cuadro: con la guitarra no entran adentro)
+    Row {
+        visible: pane.visible
+        anchors { left: pane.left; top: pane.bottom; topMargin: Theme.px(14) }
+        width: pane.width; spacing: Theme.px(12)
+        Field { id: notes; width: parent.width - pistasBtn.width - Theme.px(12); height: Theme.px(54); size: 20; hint: "Notas del ensayo (ej.: «en el puente baja», «cejilla 3»)"; icon: 0xE70F
+            text: p.o.notes || ""; onAccepted: p.lb.setOption("notes", text); onActiveFocusChanged: if (!activeFocus && text !== (p.o.notes || "")) p.lb.setOption("notes", text) }
+        Btn { id: pistasBtn; size: 19; icon: 0xE74E; text: "Pistas para DAW"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.dialog("Pistas", { sid: p.song.sid }) }
     }
     // ---- cómo suena
     Rectangle {

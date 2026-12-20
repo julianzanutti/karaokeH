@@ -1,0 +1,59 @@
+[
+  {
+    "version": "3.4.0",
+    "fecha": "2026-12-20",
+    "titulo": "Pistas para tu DAW, cola de preparación y un Ensayo pensado para cada músico",
+    "items": [
+      "Pistas separadas para un DAW: voz principal, coros, batería, bajo y guitarras/teclados en WAV de 24 bits, alineadas a la grilla y con el tempo en el nombre. Se abren directo en Ableton Live, FL Studio, Logic, Reaper o Cubase. Desde las opciones de cada tema (Más → Pistas separadas para un DAW) o con el botón del Ensayo.",
+      "Si querés, también en MIDI: la melodía de la voz con la letra, los acordes, el bajo y la batería.",
+      "En Ajustes → Músicos: guardar solas las pistas de cada tema nuevo, o las de todos los que ya tenés.",
+      "Cola de preparación: un botón arriba (o la tecla F4) la abre desde cualquier pantalla. Ahí ves qué tema se está preparando y cuáles esperan, y podés pausar, seguir, cancelar, reintentar, cambiar el orden o pedir que uno se haga ya. También se cambia cómo se preparan (calidad de la separación, coros, cifrado de internet).",
+      "Los temas se preparan de a uno y enteros (audio, voz, letra, instrumentos y acordes) antes de pasar al siguiente: en PCs justas cada tema sale antes y la app no se traba.",
+      "El cifrado se busca en internet mientras baja el audio, así los acordes están apenas termina la separación. La calidad de la separación y de la letra es la misma de siempre.",
+      "Ensayo: cada instrumento ensaya distinto. La batería arranca con metrónomo; el bajo, sin el bajo original y con el bombo más adelante. Cada músico ve una explicación de cómo se ensaya con su instrumento.",
+      "Ensayo: el tono, la velocidad, la cejilla, desde dónde y el metrónomo se recuerdan por tema y por instrumento. El cantante puede tenerlo un tono abajo y el guitarrista en el original sin pisarse (y el modo Karaoke no se toca).",
+      "Ensayo: al repetir una parte suena un compás de cuenta antes de cada vuelta, y se ve en qué vuelta vas.",
+      "Ensayo: notas por tema («en el puente baja», «cejilla 3») que se ven mientras tocás.",
+      "Arreglo: al abrir la app ya no suena un pedacito de cualquier tema. Suena solo cuando dejás el mouse sobre un tema (o te movés con el mando) y se corta apenas lo sacás.",
+      "Novedades como estas: aparecen solas después de cada actualización, y siempre en Ajustes → Esta PC."
+    ]
+  },
+  {
+    "version": "3.3.1",
+    "fecha": "2026-12-20",
+    "titulo": "Mac y arreglos",
+    "items": [
+      "Versión para Mac con chip de Apple (en prueba).",
+      "El botón de cantar del celular ya no interrumpe a quien está usando la tele.",
+      "«Esperar» ya no frena la cola para siempre.",
+      "Géneros con tilde que llegan de iTunes y artistas mal clasificados."
+    ]
+  },
+  {
+    "version": "3.3.0",
+    "fecha": "2026-12-18",
+    "titulo": "Karaoke o Ensayo, y temas por género",
+    "items": [
+      "Al abrir se elige Karaoke (simple) o Ensayo (todo lo de músicos).",
+      "Catálogo por género, con muchos temas a la vista.",
+      "Desde el celular se elige un tema y suena en la tele."
+    ]
+  },
+  {
+    "version": "3.2.0",
+    "fecha": "2026-12-16",
+    "titulo": "Modo músico",
+    "items": [
+      "Ensayar con guitarra, piano, bajo o batería: acordes sincronizados con el tema y el cifrado completo que avanza solo.",
+      "Metrónomo con el pulso del tema, repetir una parte, velocidad desde 50 % y mezcla por instrumento."
+    ]
+  },
+  {
+    "version": "3.1.0",
+    "fecha": "2026-12-14",
+    "titulo": "Instalador",
+    "items": [
+      "Instalador para Windows, actualizaciones desde la app y preparación según la placa de video."
+    ]
+  }
+]

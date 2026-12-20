@@ -111,7 +111,10 @@ def test_bad_message_does_not_drop_the_phone(tmp_path):
         sid = add(c)
         ws.receive_json()  # aviso del tema nuevo
         ws.send_json({"type": "enqueue", "song_id": sid})
-        assert len(ws.receive_json()["queue"]) == 1
+        msg = ws.receive_json()
+        while "queue" not in msg:  # avisos de la cola de preparación (desde la 3.4) y del tema
+            msg = ws.receive_json()
+        assert len(msg["queue"]) == 1
 
 
 def test_night_survives_a_restart(tmp_path):

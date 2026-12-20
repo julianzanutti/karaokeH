@@ -283,7 +283,8 @@ class Lobby(QObject):
                      "guide": o.get("guide", app.prefs["guide_default"]), "start": o.get("start", 0), "split": "auto",
                      "relay": "stanza", "video": o.get("video", True),
                      "instrument": inst if inst in INSTRUMENTS else "voz", "capo": int(o.get("capo", 0)),
-                     "metronome": bool(app.local.get("metronome", False))}
+                     "metronome": bool(app.local.get("metronome", False)), "notes": o.get("notes") or ""}
+        self._recall()
         app.mics.refresh()
         self._fill()
         app.detail(sid, self._got, fresh=True)
@@ -308,6 +309,27 @@ class Lobby(QObject):
     def _got(self, d: dict) -> None:
         self.d = d
         self.changed.emit()
+
+    @property
+    def rehearsing(self) -> bool:
+        return self.app.local.get("app_mode", "karaoke") == "ensayo"
+
+    def _recall(self) -> None:
+        """En Ensayo cada instrumento recuerda cómo dejó este tema (tono, velocidad, cejilla, desde dónde, metrónomo);
+        la primera vez arranca como suele ensayar ese músico (la batería, con metrónomo)."""
+        if not self.rehearsing:
+            return
+        inst = self.opts.get("instrument", "voz")
+        mem = ((self.song.get("options") or {}).get("ensayo") or {}).get(inst)
+        base = INSTRUMENTS.get(inst, {})
+        if mem:
+            for k in ("key", "tempo", "start", "capo", "metronome"):
+                if k in mem:
+                    self.opts[k] = mem[k]
+        else:
+            o = self.song.get("options") or {}
+            self.opts.update(key=o.get("key", 0), tempo=o.get("tempo", 1.0), start=o.get("start", 0),
+                             capo=int(o.get("capo", 0)), metronome=bool(base.get("metro", False)))
 
     def _fill(self) -> None:
         app, mode = self.app, self.app.mode
@@ -561,19 +583,29 @@ class Lobby(QObject):
             self.app.save_local()
             if v != "voz" and self.app.mode != "solo":
                 self.setMode("solo")
+            was = (self.opts["key"], self.opts["tempo"])
+            self._recall()  # lo que este instrumento tenía en este tema
+            if (self.opts["key"], self.opts["tempo"]) != was:
+                self.ready, self.msg, self.p = False, "…", 0.0
+                self.goChanged.emit()
+                self._again.start()
             self._use()
         elif k == "metronome":
             self.app.local["metronome"] = v
             self.app.save_local()
-        if k not in ("split", "relay", "instrument", "metronome"):
+        if k not in ("split", "relay", "instrument") and (k != "metronome" or self.rehearsing):
             self._save.start()
         self.changed.emit()
 
     def _save_opts(self) -> None:
         o = self.opts
-        self.app.api("PATCH", f"/api/songs/{self.song['id']}",
-                     {"options": {k: o[k] for k in ("key", "tempo", "preset", "guide", "start", "video", "capo")}},
-                     self.app.upsert)
+        if self.rehearsing:  # en Ensayo se guarda aparte por instrumento: no le cambia el tono al karaoke
+            mem = dict((self.song.get("options") or {}).get("ensayo") or {})
+            mem[o.get("instrument", "voz")] = {k: o[k] for k in ("key", "tempo", "start", "capo", "metronome")}
+            out = {"ensayo": mem, "notes": o.get("notes", ""), **{k: o[k] for k in ("preset", "guide", "video")}}
+        else:
+            out = {k: o[k] for k in ("key", "tempo", "preset", "guide", "start", "video", "capo")}
+        self.app.api("PATCH", f"/api/songs/{self.song['id']}", {"options": out}, self.app.upsert)
 
     # ---- cargar mientras se eligen jugadores: al tocar "cantar" arranca al instante ----
     def prepare(self) -> None:
@@ -657,6 +689,8 @@ class App(QObject):
         self._first_room = True
         self._pad = ("", 0)
         self._wip = 0
+        self.daw: dict[str, Any] = {}  # la exportación de pistas en curso: {sid, p, text, folder}
+        self.proc: dict[str, Any] = {"order": [], "held": [], "hold_all": False, "current": None, "step": "", "waits": {}}
         self.sound_ok = False
 
         self.motor = Motor()
@@ -808,6 +842,53 @@ class App(QObject):
         return [self.view(x) for x in sorted(self.songs_by_id.values(), key=lambda x: x["id"])
                 if x["status"] != "ready" or not x.get("done", 1)]
 
+    @Property("QVariant", notify=busyChanged)
+    def procView(self) -> dict:
+        """La cola de preparación (de a un tema): el que se está haciendo, los que esperan y los que fallaron."""
+        p = self.proc
+        held, waits = set(p.get("held") or []), p.get("waits") or {}
+        items = []
+        for k, sid in enumerate(p.get("order") or []):
+            s = self.songs_by_id.get(sid)
+            if not s:
+                continue
+            v = self.view(s)
+            cur = sid == p.get("current")
+            v.update(current=cur, held=sid in held or (bool(p.get("hold_all")) and not cur), wait=int(waits.get(str(sid), 0)),
+                     place=k + 1, step=p.get("step") or "" if cur else "")
+            items.append(v)
+        errors = [self.view(x) for x in sorted(self.songs_by_id.values(), key=lambda x: x["id"]) if x["status"] == "error"]
+        cur = next((x for x in items if x["current"]), None)
+        return {"items": items, "errors": errors, "holdAll": bool(p.get("hold_all")), "count": len(items),
+                "current": cur, "busy": bool(items or errors)}
+
+    dawChanged = Signal()
+    dawState = Property("QVariant", lambda s: s.daw, notify=dawChanged)
+
+    @Slot(int, bool)
+    def exportDaw(self, sid: int, midi: bool) -> None:
+        """Guardar las pistas separadas (y los MIDI si se pide) para abrirlas en Ableton o cualquier DAW."""
+        self.daw = {"sid": sid, "p": 0.0, "text": "Empezando", "folder": "", "error": ""}
+        self.dawChanged.emit()
+
+        def ok(v: dict) -> None:
+            self.daw = {**self.daw, "sid": sid, "p": 1.0, "text": "Listo", "folder": v["folder"]}
+            self.dawChanged.emit()
+            self.toast(f"Pistas guardadas: {v['track']}")
+
+        def err(e: str) -> None:
+            self.daw = {**self.daw, "sid": sid, "error": e or "No se pudieron guardar"}
+            self.dawChanged.emit()
+
+        self.api("POST", f"/api/songs/{sid}/daw", {"midi": midi}, ok, err)
+
+    @Slot(str, int)
+    def procAction(self, action: str, sid: int) -> None:
+        body: dict[str, Any] = {"action": action}
+        if sid > 0:
+            body["song_id"] = sid
+        self.api("POST", "/api/proc", body, self._message)
+
     def _outputs(self) -> list[dict]:
         return [{"v": "", "t": "La de la Mac" if sys.platform == "darwin" else "La de Windows"}] + [{"v": d["id"], "t": d["name"]} for d in self.mics.outs]
 
@@ -851,7 +932,7 @@ class App(QObject):
                 "plays": int(s.get("play_count") or 0), "language": (s.get("language") or "").upper(),
                 "key": int((s.get("options") or {}).get("key") or 0), "chords": s.get("chords") or "",
                 "bpm": int(round(float(s.get("bpm") or 0))), "songKey": s.get("song_key") or "",
-                "genre": s.get("genre") or ""}
+                "genre": s.get("genre") or "", "notes": (s.get("options") or {}).get("notes") or ""}
 
     def song_folder(self, sid: int) -> str:
         return str(self.s.song_dir(sid))
@@ -892,6 +973,7 @@ class App(QObject):
             self.api.get("/api/settings", self._got_prefs)
             self.api.get("/api/players", self._got_players)
             self.refresh_songs()
+            self.api.get("/api/proc", self._message, lambda e: None)
             self.api.get("/api/info", self._got_info, lambda e: None)
 
     def _got_info(self, v: dict) -> None:
@@ -1080,6 +1162,13 @@ class App(QObject):
             self._got_prefs(m["prefs"])
         elif kind == "notice":
             self.toast(m["text"])
+        elif kind == "daw":
+            if self.daw.get("sid") == m["song_id"] and not self.daw.get("folder"):
+                self.daw = {**self.daw, "p": m["p"], "text": m["text"]}
+                self.dawChanged.emit()
+        elif kind == "proc":
+            self.proc = m
+            self.busyChanged.emit()
         elif kind == "variant" and self.loader.key and self.loader.key[0] == m["song_id"]:
             self.loader.progress.emit(0.5 * m["p"], "Cambiando el tono" if m["key"] else "Cambiando la velocidad")
 

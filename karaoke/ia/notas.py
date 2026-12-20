@@ -14,8 +14,9 @@ WIN = 1024  # 64 ms a 16 kHz
 CANDS = 6
 
 
-def nsdf(y: np.ndarray, sr: int, hop: int, block: int = 2048) -> tuple[np.ndarray, int, int]:
-    lo, hi = int(sr / FMAX), int(np.ceil(sr / FMIN)) + 2
+def nsdf(y: np.ndarray, sr: int, hop: int, block: int = 2048, fmin: float = FMIN,
+         fmax: float = FMAX) -> tuple[np.ndarray, int, int]:
+    lo, hi = int(sr / fmax), int(np.ceil(sr / fmin)) + 2
     size = WIN + hi
     pad = np.pad(y, (size // 2, size))
     frames = np.lib.stride_tricks.sliding_window_view(pad, size)[: len(y) + 1: hop]
@@ -33,10 +34,10 @@ def nsdf(y: np.ndarray, sr: int, hop: int, block: int = 2048) -> tuple[np.ndarra
     return out, lo, hi
 
 
-def track(y: np.ndarray, sr: int = 16000) -> tuple[np.ndarray, np.ndarray]:
-    """(nota MIDI por cuadro o NaN, claridad 0..1)."""
+def track(y: np.ndarray, sr: int = 16000, fmin: float = FMIN, fmax: float = FMAX) -> tuple[np.ndarray, np.ndarray]:
+    """(nota MIDI por cuadro o NaN, claridad 0..1). fmin/fmax: el registro (la voz por defecto; el bajo, más abajo)."""
     hop = int(sr * HOP_S)
-    r, lo, hi = nsdf(y, sr, hop)
+    r, lo, hi = nsdf(y, sr, hop, fmin=fmin, fmax=fmax)
     T = len(r)
     mid = r[:, lo:hi]
     peak = (mid > r[:, lo - 1:hi - 1]) & (mid >= r[:, lo + 1:hi + 1]) & (mid > 0.3)

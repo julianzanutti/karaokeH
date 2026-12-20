@@ -63,6 +63,9 @@ DEFAULTS: dict[str, Any] = {
     "chords_online": True,
     "chords_in_karaoke": False,
     "count_in": True,
+    "loop_count_in": True,  # cuenta de un compás antes de cada vuelta de la parte que se repite
+    "daw_auto": False,  # guardar las pistas separadas de cada tema nuevo para abrirlas en un DAW
+    "daw_midi": False,  # sumarles los MIDI
     "metronome_volume": 0.7,
     "lefty": False,
     # rendimiento

@@ -55,6 +55,8 @@ Window {
     function keyboard(field) { dialog("Osk", { field: field }) }
     function ask(heading, text, yes, danger, fn) { dialog("Confirm", { heading: heading, text: text, yes: yes, danger: danger, reply: v => { if (v) fn() } }) }
     function songMenu(sid) { if (sid > 0) dialog("SongMenu", { sid: sid }) }
+    property var procBox: null
+    function openProc() { if (!procBox) { procBox = dialog("ProcQueue"); if (procBox) procBox.Component.destruction.connect(() => ui.procBox = null) } }
     function sing(sid) {
         const s = app.songs.rowOf(sid) >= 0
         if (s) go("Lobby", { sid: sid })
@@ -88,6 +90,7 @@ Window {
             Nav.pad = false
             e.accepted = true
             if (e.key === Qt.Key_F11) { app.setPref("fullscreen", !app.prefsMap.fullscreen); return }
+            if (e.key === Qt.Key_F4 && !ui.onStage) { ui.openProc(); return }
             const a = ui.keymap[e.key]
             if (a) { if (!e.isAutoRepeat || a !== "ok") ui.act(a); return }
             const s = Nav.scope()
@@ -123,7 +126,12 @@ Window {
             visible: !ui.onStage && ui.page !== "Inicio"
             anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
             height: Theme.px(112)
+            // las pestañas van al centro, pero se corren si la píldora de la cola (o los celulares) no les dejan lugar;
+            // si ni así entran, la píldora de la cola queda en corto (ícono y número)
+            readonly property real procFull: procPill.visible ? pqFull.implicitWidth + Theme.px(22 + 10 + 40) + rightRow.spacing : 0
+            readonly property bool tight: width - leftRow.width - (celBox.width + clock.width + rightRow.spacing + procFull) - Theme.px(48) < tabRow.width
             Row {
+                id: leftRow
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.px(14)
                 T { text: "Karaoke"; title: true; size: 38; anchors.verticalCenter: parent.verticalCenter }
@@ -145,8 +153,13 @@ Window {
                 }
             }
             Row {
+                id: tabRow
                 anchors.centerIn: parent
-                anchors.horizontalCenterOffset: Theme.px(70)
+                anchors.horizontalCenterOffset: {
+                    const c = bar.width / 2, w = tabRow.width / 2
+                    const hi = rightRow.x - Theme.px(24) - w, lo = leftRow.width + Theme.px(24) + w
+                    return Math.max(lo, Math.min(c + Theme.px(70), hi)) - c
+                }
                 spacing: Theme.px(2)
                 PadKey { action: "lb"; size: 20; anchors.verticalCenter: parent.verticalCenter; opacity: ui.top ? 1 : 0.2 }
                 Item { width: Theme.px(10); height: 1 }
@@ -168,9 +181,29 @@ Window {
                 PadKey { action: "rb"; size: 20; anchors.verticalCenter: parent.verticalCenter; opacity: ui.top ? 1 : 0.2 }
             }
             Row {
+                id: rightRow
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                 spacing: Theme.px(20)
+                Rectangle { // la cola de preparación: se ve desde todas las pantallas y se abre con un toque (o F4)
+                    id: procPill
+                    readonly property var pv: app.procView
+                    readonly property string full: pv.holdAll ? "Cola en pausa" : pv.count ? "Preparando " + pv.count : pv.errors.length + (pv.errors.length === 1 ? " con error" : " con errores")
+                    T { id: pqFull; visible: false; size: 23; text: parent.full }
+                    visible: pv.busy
+                    width: pq.implicitWidth + Theme.px(40); height: Theme.px(54); radius: height / 2; clip: true
+                    color: qh.hovered ? Theme.text : pv.errors.length && !pv.count ? Qt.alpha(Theme.bad, 0.5) : Theme.raised
+                    Rectangle { visible: !!parent.pv.current && !qh.hovered; height: parent.height; radius: parent.radius; color: Qt.alpha(Theme.accent, 0.45)
+                        width: parent.width * (parent.pv.current ? parent.pv.current.progress : 0); Behavior on width { NumberAnimation { duration: 400 } } }
+                    Row { id: pq; anchors.centerIn: parent; spacing: Theme.px(10)
+                        Icon { code: parent.parent.pv.holdAll ? 0xE769 : 0xE896; size: 22; color: qh.hovered ? Theme.ink : Theme.text; anchors.verticalCenter: parent.verticalCenter }
+                        T { size: 23; color: qh.hovered ? Theme.ink : Theme.text; anchors.verticalCenter: parent.verticalCenter
+                            readonly property var pv: parent.parent.pv
+                            text: !bar.tight ? parent.parent.full : pv.holdAll ? "Pausa" : pv.count ? "" + pv.count : "" + pv.errors.length } }
+                    HoverHandler { id: qh; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: ui.openProc() }
+                }
                 Rectangle {
+                    id: celBox
                     width: cel.implicitWidth + Theme.px(40); height: Theme.px(54); radius: height / 2; color: ch.hovered ? Theme.text : Theme.raised
                     Row { id: cel; anchors.centerIn: parent; spacing: Theme.px(10)
                         Icon { code: 0xE8EA; size: 22; color: ch.hovered ? Theme.ink : Theme.text; anchors.verticalCenter: parent.verticalCenter }
@@ -247,8 +280,12 @@ Window {
         onDropped: d => { app.importFiles(d.urls); ui.go("Add") }
         Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: "#cc0b0711"; border.width: Theme.px(8); border.color: Theme.accent; T { anchors.centerIn: parent; text: "Soltá los temas acá"; title: true; size: 64 } }
     }
+    property bool notesWaiting: false // las novedades se muestran recién cuando la app terminó de arrancar
+    function showNotes() { if (!app.online) { notesWaiting = true; return } notesWaiting = false; dialog("Novedades") }
+    Connections { target: app; function onOnlineChanged() { if (ui.notesWaiting && app.online) Qt.callLater(ui.showNotes) } }
     Connections {
         target: app.newsObj
+        function onShowNotes() { ui.showNotes() }
         function onAsk(heading, text) { ui.ask(heading, text, "Actualizar", false, () => app.newsObj.install()) }
         function onQuit() { ui.close() }
     }

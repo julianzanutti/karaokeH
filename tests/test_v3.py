@@ -55,9 +55,18 @@ def test_failed_extra_job_keeps_song_singable(tmp_path, monkeypatch):
         db.update_song(sid, done=1)
         notes = []
         pl.notify = notes.append
+        import time
+
+        import karaoke.pipeline as P
+
+        monkeypatch.setattr(P, "WAIT", [0.01, 0.01, 0.01])  # se reintenta 3 veces antes de avisar
         pl.start()
         pl.enqueue(sid, "backing")
-        pl.q.join()
+        for _ in range(100):
+            pl.q.join()
+            if any(n.get("type") == "notice" for n in notes):
+                break
+            time.sleep(0.05)
         assert db.get_song(sid)["status"] == "ready"
         assert any(n.get("type") == "notice" for n in notes)
 

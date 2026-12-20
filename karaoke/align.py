@@ -22,11 +22,25 @@ def unload_whisper() -> None:
     global _model
     with _model_lock:
         _model = None
+    import gc
+
+    gc.collect()  # CTranslate2 suelta la placa cuando se borra el modelo
+
+
+def whisper_loaded() -> bool:
+    return _model is not None
 
 
 # ---------- Whisper ----------
 def load_whisper(name: str, device: str = "auto"):
     global _model, _model_name
+    if device != "cpu" and not whisper_loaded():
+        from .gpu import NoRoom, gpu
+
+        try:
+            gpu.ensure("whisper", wait=20)
+        except NoRoom:
+            device = "cpu"  # la placa no tiene lugar sin tocar el margen: con el procesador (más lento, pero no frena)
     with _model_lock:
         if _model is not None and _model_name != name:
             _model = None  # cambió en Ajustes: se carga el nuevo
@@ -39,8 +53,9 @@ def load_whisper(name: str, device: str = "auto"):
 
             use_cuda = device == "cuda" or (device == "auto" and cuda_available())
             try:
+                # int8_float16: la mitad de memoria que float16 (~1,6 GB) y casi la misma letra
                 _model = WhisperModel(name, device="cuda" if use_cuda else "cpu",
-                                      compute_type="float16" if use_cuda else "int8")
+                                      compute_type="int8_float16" if use_cuda else "int8")
             except Exception:
                 if not use_cuda:
                     raise

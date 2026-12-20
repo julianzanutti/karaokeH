@@ -83,6 +83,11 @@ def main() -> int:
         brain.stop()
         return 1
     app.start()
+    from PySide6.QtCore import QTimer
+
+    watch = QTimer()  # si la IA se cae (por ejemplo, la placa de video se trabó) se vuelve a prender sola
+    watch.timeout.connect(lambda: None if brain.alive() else brain.start())
+    watch.start(3000)
     code = qt.exec()
     qInstallMessageHandler(lambda *_: None)
     brain.stop()

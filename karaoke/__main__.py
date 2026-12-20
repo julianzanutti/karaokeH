@@ -37,6 +37,31 @@ async def serve(app, host: str, port: int, mic_port: int, ip: str) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+_LOCK = None
+
+
+def only_one(data_dir) -> bool:
+    """Un solo cerebro por biblioteca: dos a la vez preparan los mismos temas y llenan la placa de video."""
+    global _LOCK
+    data_dir.mkdir(parents=True, exist_ok=True)
+    f = open(data_dir / "cerebro.lock", "a+b")  # noqa: SIM115 - queda abierto mientras viva el proceso
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return False
+    _LOCK = f
+    return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="karaoke", description="KaraokeH: karaoke casero")
     ap.add_argument("--port", type=int, default=settings.port)
@@ -46,6 +71,9 @@ def main() -> None:
     settings.port, settings.host, settings.mic_port = a.port, a.host, a.mic_port
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+    if not only_one(settings.data_dir):
+        log.error("Ya hay otro cerebro de KaraokeH trabajando con %s: este no arranca", settings.data_dir)
+        sys.exit(4)
     sys.setswitchinterval(0.001)  # que la red (la voz de los celulares) no espere a los hilos de la IA
     from .server import create_app, lan_ip
 

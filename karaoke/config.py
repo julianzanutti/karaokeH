@@ -35,6 +35,7 @@ class Settings:
     whisper_model: str = "large-v3"  # reconoce mejor el canto que turbo (medido)
     max_height: int = 1080
     device: str = "auto"  # auto | cuda | cpu
+    vram_reserve_gb: float = 4.0  # memoria de la placa que siempre queda libre (otros programas, por las dudas)
 
     @property
     def db_path(self) -> Path:

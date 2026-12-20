@@ -7,13 +7,14 @@ Page {
     readonly property var o: lb.options
     readonly property var song: lb.songInfo
     readonly property bool practice: lb.practicing
-    hints: [["ok", "Elegir"], ["lr", "Cambiar"], ["lb", ""], ["rb", "Instrumento"], ["start", practice ? "¡A tocar!" : "¡A cantar!"], ["back", "Volver"]]
+    readonly property bool rehearse: app.appMode === "ensayo"
+    hints: (rehearse ? [["ok", "Elegir"], ["lr", "Cambiar"], ["lb", ""], ["rb", "Instrumento"]] : [["ok", "Elegir"], ["lr", "Cambiar"]]).concat([["start", practice ? "¡A tocar!" : "¡A cantar!"], ["back", "Volver"]])
     function opened() { lb.open(params.sid); ui.lastSong = params.sid; Nav.focus(goBtn, true) }
     function closed() { lb.close() }
     function sing() { if (lb.isReady) { app.sfx("select"); lb.sing() } else { app.sfx("error"); app.toast(lb.message || "Se están cargando las pistas") } }
     function input(a) {
         if (a === "start") { sing(); return true }
-        if (a === "lb" || a === "rb") { // cambiar de instrumento con los gatillos: un toque en vez de siete flechas
+        if ((a === "lb" || a === "rb") && p.rehearse) { // cambiar de instrumento con los gatillos: un toque en vez de siete flechas
             const l = app.instruments, i = l.findIndex(x => x.id === lb.instrument)
             app.sfx("toggle"); lb.setOption("instrument", l[(i + (a === "rb" ? 1 : -1) + l.length) % l.length].id); return true
         }
@@ -27,13 +28,14 @@ Page {
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
         height: Theme.px(150); spacing: Theme.px(30)
         Cover { width: Theme.px(250); height: Theme.px(141); source: p.song.cover || ""; label: p.song.title || ""; seed: p.song.sid || 0 }
-        Column { anchors.verticalCenter: parent.verticalCenter; width: head.width - Theme.px(250 + 60) - insts.width
+        Column { anchors.verticalCenter: parent.verticalCenter; width: head.width - Theme.px(250 + 60) - (insts.visible ? insts.width : 0)
             T { text: p.song.artist || ""; title: true; size: 28; color: Theme.gold; width: parent.width; elide: Text.ElideRight }
             T { text: p.song.title || ""; title: true; size: 62; width: parent.width; fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.px(34); elide: Text.ElideRight } }
     }
     // ---- ¿qué se ensaya? voz (karaoke) o un instrumento
     Row {
         id: insts
+        visible: p.rehearse
         anchors { right: parent.right; rightMargin: Theme.px(64); verticalCenter: head.verticalCenter }
         spacing: Theme.px(12)
         Repeater {

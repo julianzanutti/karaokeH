@@ -7,6 +7,13 @@ Karaoke y **herramienta para ensayar covers**, como aplicación de Windows, con 
   guitarra, el teclado o el bajo), el cifrado completo que avanza solo, metrónomo enganchado al pulso del tema, repetir
   una parte, bajar la velocidad hasta 50 % sin cambiar el tono, y sacar del tema el instrumento que tocás vos.
 
+- **Dos modos al abrir**: *Karaoke* (simple: temas por género, cantar y puntaje) y *Ensayo* (todo lo de músicos).
+  Se cambia cuando quieras con el botón de arriba a la izquierda.
+- **Desde el celular** (escaneando el QR): buscás un tema, tocás ▶ y suena en la tele. Si alguien se anota en la cola
+  y la tele está libre, arranca sola a los 5 segundos. También pausa, volumen y agregar temas.
+- **Catálogo por género** (cumbia, cuarteto, romántica, rock nacional…), con muchos temas a la vista. El género se adivina
+  al bajar el tema y se puede cambiar desde sus opciones.
+
 - **Elegís un tema de YouTube y en unos 20 segundos lo estás cantando.** La app baja el audio, saca la voz con IA y
   sincroniza la letra palabra por palabra. Lo que falta (resto del tema, batería, bajo, coros) se termina mientras cantás.
 - También **archivos propios** (mp3, wav, flac, videos): arrastralos a la ventana. O listas de YouTube enteras.

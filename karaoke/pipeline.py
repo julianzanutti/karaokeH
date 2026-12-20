@@ -14,6 +14,7 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import os
 import queue
 import shutil
 import sys
@@ -37,6 +38,8 @@ MARGIN = 10.0  # ventaja mínima que tiene que quedar siempre entre la separaci�
 IDLE = 180  # segundos sin trabajo para soltar la placa de video
 # prioridad de cada trabajo de la GPU: menor = antes
 PRIO = {"voice": 0, "lyrics": 1, "refine": 5, "backing": 8}
+TRIES = 4  # si un tema falla se reintenta solo 3 veces; recién al cuarto intento queda con error
+WAIT = [15, 45, 90]  # segundos antes de cada reintento
 STEMS = ("vocals", "drums", "bass", "other")
 # Confianza de la alineación por debajo de la cual se duda de la letra de internet. Medido con 11 temas: la letra
 # correcta da -0,1 a -1,4; la de otro tema, -1,6 a -5.
@@ -92,6 +95,15 @@ def can_start(avail: float, total: float, speed: float) -> bool:
     # cantando a velocidad normal, lo que falta separar tiene que terminar antes de que haga falta
     return (total - avail) / speed <= total - MARGIN
 
+
+
+def _cuda_broken(e: BaseException) -> bool:
+    """Errores de CUDA que dejan la placa inutilizable hasta reiniciar el proceso (no el "sin memoria" común)."""
+    import torch
+
+    if isinstance(e, torch.OutOfMemoryError):
+        return False
+    return type(e).__name__ == "AcceleratorError" or "CUDA error" in str(e)
 
 class _Draft:
     """Letra y notas provisorias de un tema que se está separando. Cada tramo nuevo de voz se escucha una sola vez."""
@@ -169,6 +181,19 @@ class Pipeline:
         self._lyrics: dict[int, Any] = {}  # letra que se está buscando: Future
         self._models_loaded = False
         self._started = False
+        self._tries_path = settings.data_dir / "reintentos.json"
+        try:
+            self._tries: dict[str, int] = json.loads(self._tries_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._tries = {}
+        from . import align
+        from .gpu import gpu
+        from .ia import pesos
+
+        gpu.reserve = float(settings.vram_reserve_gb)
+        gpu.loaded = lambda: set(pesos.loaded()) | ({"whisper"} if align.whisper_loaded() else set())
+        gpu.unloaders = {n: (lambda n=n: pesos.unload(n)) for n in ("voz", "coros", "banda", "letra")}
+        gpu.unloaders["whisper"] = align.unload_whisper
         self._last_use = 0.0
 
     def pref(self, key: str, default: Any = None) -> Any:
@@ -217,11 +242,13 @@ class Pipeline:
         """Mientras baja el audio se cargan los modelos: cuando llega, la placa ya está lista."""
         try:
             from . import separate
+            from .gpu import gpu
 
             self._models_loaded = True
             self._last_use = time.time()
-            separate.load(self.s, "banda" if self.s.separation == "rapida" else "voz")
-            separate.load(self.s, "letra")
+            for name in ("banda" if self.s.separation == "rapida" else "voz", "letra"):
+                if gpu.ensure(name, wait=0):  # precargar solo si sobra lugar: nunca a costa del margen libre
+                    separate.load(self.s, name)
         except Exception:  # noqa: BLE001 - si falla acá, falla con su mensaje cuando haga falta
             log.warning("No se pudieron precargar los modelos: %s", traceback.format_exc(limit=2))
 
@@ -257,6 +284,9 @@ class Pipeline:
                     self._yield_to_singer()
                 self.current = sid
                 self._models_loaded = True
+                from .gpu import gpu
+
+                gpu.job()
                 fn = {"voice": self.voice, "refine": self.refine, "lyrics": self.redo_lyrics,
                       "backing": self.backing}[job]
                 self._guarded(job, sid, fn, sid, **kw)
@@ -278,13 +308,56 @@ class Pipeline:
             if not self.db.get_song(sid):
                 return
             log.error("Falló la canción %s (%s): %s", sid, job, traceback.format_exc())
-            if self.is_complete(sid):
+            n = self._tries.get(str(sid), 0) + 1  # intentos fallidos de este tema
+            self._tries[str(sid)] = n
+            self._save_tries()
+            complete = self.is_complete(sid)
+            broken = _cuda_broken(e)
+            if n < TRIES:
+                wait = WAIT[min(n, len(WAIT)) - 1]
+                if not complete:
+                    self._set(sid, status="queued", error="", progress=0.0, avail=0,
+                              stage=f"Falló: se reintenta solo ({n + 1} de {TRIES})")
+                if broken:
+                    # la placa quedó trabada (CUDA no se recupera en este proceso): la IA se reinicia (la pantalla la
+                    # vuelve a prender) y retoma lo pendiente, este tema incluido
+                    self.notify({"type": "notice", "text": "La placa de video se trabó: reiniciando la IA, sigue sola"})
+                    threading.Timer(1.5, lambda: os._exit(3)).start()
+                    return
+                log.info("Tema %s: reintento %s de %s en %s s", sid, n + 1, TRIES, wait)
+                threading.Timer(wait, self._retry, (job, sid, kw)).start()
+                return
+            self._tries.pop(str(sid), None)
+            self._save_tries()
+            if complete:
                 # falló un retoque, pero el tema está entero: se puede cantar igual
                 self._set(sid, status="ready", progress=1.0, stage="Lista", error="", avail=0, done=1)
-                what = "rehacer la letra" if job == "lyrics" else "separar los coros"
+                what = "rehacer la letra" if job == "lyrics" else "terminar de separar los instrumentos"
                 self.notify({"type": "notice", "text": f"No se pudo {what}: {_friendly(e)}"})
             else:
-                self._set(sid, status="error", error=_friendly(e), stage="Error", avail=0)
+                self._set(sid, status="error", error=f"No se pudo después de {TRIES} intentos: {_friendly(e)}",
+                          stage="Error", avail=0)
+            if broken:
+                threading.Timer(1.5, lambda: os._exit(3)).start()
+
+    def _retry(self, job: str, sid: int, kw: dict) -> None:
+        if not self.db.get_song(sid):
+            return
+        if job in ("fetch", "voice"):
+            self.enqueue(sid)
+        else:
+            self._put(job, sid, kw)
+
+    def _save_tries(self) -> None:
+        try:
+            write_json(self._tries_path, self._tries)
+        except OSError:
+            log.warning("No se pudieron guardar los reintentos")
+
+    def forget_tries(self, sid: int) -> None:
+        """Reintento a mano o tema terminado: vuelve a tener sus 4 intentos."""
+        if self._tries.pop(str(sid), None) is not None:
+            self._save_tries()
 
     def is_complete(self, sid: int) -> bool:
         """¿Están todos los archivos que hacen falta para cantarlo?"""
@@ -350,6 +423,8 @@ class Pipeline:
         self._set(sid, **{k: meta[k] for k in ("title", "artist", "track", "duration")},
                   thumbnail=f"/media/{sid}/cover.jpg" if meta.get("has_cover") else "")
         self._find_lyrics(sid, meta["artist"], meta["track"], meta["duration"])
+        if not song.get("genre"):
+            self._side.submit(self._get_genre, sid, meta["artist"], meta["track"])
         write_json(d / "meta.json", {k: (str(v) if isinstance(v, Path) else v) for k, v in meta.items()})
         src.unlink(missing_ok=True)
 
@@ -361,16 +436,28 @@ class Pipeline:
         def on_info(info: dict[str, Any]) -> None:
             # apenas se sabe qué tema es: letra, video y portada arrancan a la vez que el audio
             meta.update(youtube.describe(info))
+            now = self.db.get_song(sid) or {}
+            if now.get("artist") and now.get("track"):  # ya le pusieron nombre a mano (lista armada): manda ese
+                meta["artist"], meta["track"] = now["artist"], now["track"]
             self._set(sid, title=meta["title"], artist=meta["artist"], track=meta["track"],
                       duration=meta["duration"], stage="Bajando el audio", progress=0.03)
             self._find_lyrics(sid, meta["artist"], meta["track"], meta["duration"])
             self._video.submit(self._get_video, sid, song["url"], d)
             self._side.submit(self._get_cover, sid, meta["youtube_id"], d)
+            if not now.get("genre"):
+                self._side.submit(self._get_genre, sid, meta["artist"], meta["track"])
 
         youtube.download_audio(song["url"], d, on_info, lambda p: say(p, "Bajando el audio"))
         if not meta:
             raise RuntimeError("YouTube no dio los datos del video")
         write_json(d / "meta.json", {**meta, "wants_video": True})
+
+    def _get_genre(self, sid: int, artist: str, track: str) -> None:
+        from . import generos
+
+        g = generos.guess(artist, track)
+        if g and not (self.db.get_song(sid) or {}).get("genre"):
+            self._set(sid, genre=g)
 
     def _get_video(self, sid: int, url: str, d: Path) -> None:
         try:
@@ -405,8 +492,10 @@ class Pipeline:
     def _warm_whisper(self) -> None:
         try:
             from .align import load_whisper
+            from .gpu import gpu
 
-            load_whisper(self.s.whisper_model, self.s.device)
+            if gpu.ensure("whisper", wait=0):
+                load_whisper(self.s.whisper_model, self.s.device)
         except Exception:  # noqa: BLE001
             log.warning("No se pudo precargar Whisper")
 
@@ -434,8 +523,14 @@ class Pipeline:
             if self.s.separation == "rapida":
                 voice = separate.split_fast(self.s, mix, stems, say)
             else:
+                from .gpu import gpu
+
                 separate.load(self.s, "voz", say)
-                voice, inst = separate.voice_stream(self.s, mix, d / "live", self._early(sid, song, mix.shape[1], say))
+                gpu.streaming = True
+                try:
+                    voice, inst = separate.voice_stream(self.s, mix, d / "live", self._early(sid, song, mix.shape[1], say))
+                finally:
+                    gpu.streaming = False
                 separate.save_voice(stems, voice, inst)
                 del inst
             voice16 = sonido.mono16k(voice)
@@ -502,10 +597,18 @@ class Pipeline:
         if not has_stems(stems):
             separate.split_band(self.s, stems, self._say(sid, 0.8, 0.9))
         if self.pref("backing_vocals", False) and not has_backing(stems):
-            separate.separate_backing(self.s, stems, self._say(sid, 0.9, 0.99))
-            self._make_pitch(sid)
+            from .gpu import NoRoom
+
+            try:
+                separate.separate_backing(self.s, stems, self._say(sid, 0.9, 0.99))
+                self._make_pitch(sid)
+            except NoRoom:
+                # los coros aparte son un extra: sin lugar en la placa el tema queda terminado igual (sin coros
+                # separados) en vez de fallar y trabar la cola
+                log.info("Tema %s: sin lugar en la placa para separar los coros; queda sin coros aparte", sid)
         self._busy.discard(sid)
         self._set(sid, status="ready", progress=1.0, stage="Lista", error="", avail=0, done=1)
+        self.forget_tries(sid)
         separate.clean_live(d)
         self.chords(sid)
 

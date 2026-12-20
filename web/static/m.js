@@ -1,5 +1,5 @@
-// Control desde el celular: elegir temas (solo, dueto, batalla o pasar el micro con amigos), agregar de YouTube o
-// subir un archivo, ver la cola, manejar la reproducción y abrir el celu como micrófono.
+// Control desde el celular: elegir temas (y que suenen en la tele), anotarse en la cola, agregar de YouTube o subir
+// un archivo, manejar la reproducción y abrir el celu como micrófono.
 import { $, $$, api, esc, fmtTime, STATUS, songName, songArtist, cover, connectRoom, toast, MIX_PRESETS, presetMix } from "./common.js";
 
 const MODES = {
@@ -8,19 +8,23 @@ const MODES = {
   versus: { label: "⚔️ Batalla", d: "Todos todo, gana el mejor" },
   relay: { label: "🔁 Pasar el micro", d: "Por turnos" },
 };
-const S = { me: JSON.parse(localStorage.me || "null"), songs: [], players: [], room: { queue: [], now: null, options: {}, ranking: [] }, filter: "all", q: "", info: {} };
+const GCOLORS = { Cumbia: "#ff8a3d", Cuarteto: "#ff3df2", "Romántica": "#ff3d7f", "Pop latino": "#3dd6ff", "Rock nacional": "#b43dff", Rock: "#9d7bff", Pop: "#5dc8ff", Tropical: "#ffd23d", Ranchera: "#5dff9b", Folklore: "#d9a45d", Tango: "#e0e0e0" };
+const S = { me: JSON.parse(localStorage.me || "null"), songs: [], players: [], room: { queue: [], now: null, options: {}, ranking: [] }, filter: "all", genre: "", q: "", info: {} };
+const plain = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const genreOf = (s) => s.genre || "Otros";
 
 // ---------- quién soy ----------
 function sheet(html) {
   $("#sheet").innerHTML = html;
   $("#sheetModal").classList.add("on");
+  $("#sheet").scrollTop = 0;
 }
 function closeSheet() {
   $("#sheetModal").classList.remove("on");
 }
 $("#sheetModal").addEventListener("click", (e) => { if (e.target.id === "sheetModal") closeSheet(); });
 
-async function askName() {
+async function askName(then) {
   const [players, avatars] = await Promise.all([api("/api/players").catch(() => []), api("/api/avatars").catch(() => [])]);
   S.players = players;
   let av = S.me?.avatar || avatars[Math.floor(Math.random() * avatars.length)] || "🎤";
@@ -39,14 +43,19 @@ async function askName() {
     e.preventDefault();
     const name = $("#nameInput").value.trim();
     if (!name) return;
-    let p = await api("/api/players", { method: "POST", body: { name } });
-    const isKnown = players.some((x) => x.id === p.id);
-    if (!isKnown || e.submitter) p = await api(`/api/players/${p.id}`, { method: "PATCH", body: { avatar: av } }).catch(() => p);
-    S.me = p;
-    localStorage.me = JSON.stringify(S.me);
-    closeSheet();
-    renderMe();
-    loadSongs();
+    try {
+      let p = await api("/api/players", { method: "POST", body: { name } });
+      const isKnown = players.some((x) => x.id === p.id);
+      if (!isKnown || e.submitter) p = await api(`/api/players/${p.id}`, { method: "PATCH", body: { avatar: av } }).catch(() => p);
+      S.me = p;
+      localStorage.me = JSON.stringify(S.me);
+      closeSheet();
+      renderMe();
+      loadSongs();
+      if (typeof then === "function") then();
+    } catch (err) {
+      toast(err.message);
+    }
   };
 }
 function renderMe() {
@@ -58,107 +67,167 @@ function renderMe() {
     link.href = `${S.info.mic_url}?p=${S.me.id}`;
   }
 }
-$("#me").onclick = askName;
+$("#me").onclick = () => askName();
+const needMe = (fn) => (S.me ? fn() : askName(fn));
 
 // ---------- pestañas ----------
-$$("nav button").forEach((b) => b.addEventListener("click", () => {
-  $$("nav button").forEach((x) => x.classList.toggle("on", x === b));
-  $$("main section").forEach((s) => s.classList.toggle("on", s.id === `tab-${b.dataset.t}`));
+function showTab(name) {
+  $$("nav button").forEach((x) => x.classList.toggle("on", x.dataset.t === name));
+  $$("main section").forEach((s) => s.classList.toggle("on", s.id === `tab-${name}`));
   window.scrollTo(0, 0);
-}));
+}
+$$("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.t)));
 
 // ---------- catálogo ----------
 async function loadSongs() {
-  S.songs = await api(`/api/songs${S.me ? `?player=${S.me.id}` : ""}`);
+  try {
+    S.songs = await api(`/api/songs${S.me ? `?player=${S.me.id}` : ""}`);
+  } catch {
+    return;
+  }
+  renderGenres();
   renderSongs();
 }
+function renderGenres() {
+  const n = {};
+  for (const s of S.songs) n[genreOf(s)] = (n[genreOf(s)] || 0) + 1;
+  const list = Object.entries(n).sort((a, b) => (a[0] === "Otros") - (b[0] === "Otros") || b[1] - a[1]);
+  if (S.genre && !n[S.genre]) S.genre = "";
+  $("#genres").innerHTML = `<button data-g="" class="${S.genre ? "" : "on"}">Todos <small>${S.songs.length}</small></button>` +
+    list.map(([g, c]) => `<button data-g="${esc(g)}" class="${S.genre === g ? "on" : ""}" style="--g:${GCOLORS[g] || "#b9aecb"}">${esc(g)} <small>${c}</small></button>`).join("");
+}
+function visibleSongs() {
+  const words = plain(S.q).split(/\s+/).filter(Boolean);
+  return S.songs.filter((s) => (S.filter !== "mine" || s.my_favorite) && (S.filter !== "duet" || s.duet) && (!S.genre || genreOf(s) === S.genre)
+    && words.every((w) => plain(`${s.title} ${s.artist} ${s.track} ${s.genre}`).includes(w)))
+    .sort((a, b) => (a.status !== "ready") - (b.status !== "ready") || plain(a.artist).localeCompare(plain(b.artist)) || plain(songName(a)).localeCompare(plain(songName(b))));
+}
+let renderQueued = false;
 function renderSongs() {
-  const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
-  const list = S.songs.filter((s) => (S.filter !== "mine" || s.my_favorite) && (S.filter !== "duet" || s.duet) && words.every((w) => `${s.title} ${s.artist} ${s.track}`.toLowerCase().includes(w)));
-  $("#songs").innerHTML = list.length ? list.map((s) => {
-    const ready = s.status === "ready";
-    return `<div class="item ${ready ? "" : "dim"}">
-      <div class="img" style="background-image:url('${esc(cover(s))}')"></div>
-      <div style="min-width:0"><div class="t">${s.favorite ? '<span class="star">★</span> ' : ""}${esc(songName(s))}</div>
-        <div class="a">${esc(songArtist(s))}${s.duet ? " · 💞" : ""}${s.best_score ? ` · 🏆 ${s.best_score}` : ""}${ready ? "" : ` · ${esc(STATUS[s.status] || s.status)} ${s.status === "error" ? "" : Math.round(s.progress * 100) + "%"}`}</div></div>
-      <div class="acts"><button data-fav="${s.id}" class="${s.my_favorite ? "star" : ""}">${s.my_favorite ? "★" : "☆"}</button>
-        ${s.status === "error" ? "" : `<button class="primary" data-q="${s.id}">＋ Cola</button>`}</div></div>`;
-  }).join("") : `<div class="empty">${S.songs.length ? "No hay coincidencias." : "El catálogo está vacío: agregá un tema."}</div>`;
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    const list = visibleSongs();
+    $("#songs").innerHTML = list.length ? list.map((s) => {
+      const ready = s.status === "ready";
+      const sub = ready ? `${esc(songArtist(s))}${s.duet ? " · 💞" : ""}${s.best_score ? ` · 🏆 ${s.best_score}` : ""}`
+        : s.status === "error" ? "No se pudo preparar" : `${esc(STATUS[s.status] || s.status)} ${Math.round(s.progress * 100)}%`;
+      return `<div class="song ${ready ? "" : "dim"}" data-s="${s.id}">
+        <div class="img" style="background-image:url('${esc(cover(s))}')">${s.genre ? `<i style="--g:${GCOLORS[s.genre] || "#b9aecb"}">${esc(s.genre)}</i>` : ""}</div>
+        <div class="txt"><div class="t">${s.my_favorite ? '<span class="star">★</span> ' : ""}${esc(songName(s))}</div><div class="a">${sub}</div></div>
+        ${ready ? `<button class="play" data-play="${s.id}" aria-label="Cantar ahora">▶</button>` : ""}</div>`;
+    }).join("") : `<div class="empty">${S.songs.length ? "No hay temas así. Probá con otra búsqueda." : "Todavía no hay temas: agregá uno desde «Agregar»."}</div>`;
+  });
 }
 $("#q").addEventListener("input", (e) => { S.q = e.target.value; renderSongs(); });
-$$(".chips button").forEach((b) => b.addEventListener("click", () => {
+$("#genres").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-g]");
+  if (!b) return;
+  S.genre = b.dataset.g;
+  $$("#genres button").forEach((x) => x.classList.toggle("on", x === b));
+  b.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  renderSongs();
+});
+$$(".chips.small button").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.f === "mine" && !S.me) return askName();
   S.filter = b.dataset.f;
-  $$(".chips button").forEach((x) => x.classList.toggle("on", x === b));
+  $$(".chips.small button").forEach((x) => x.classList.toggle("on", x === b));
   renderSongs();
 }));
-$("#songs").addEventListener("click", async (e) => {
-  const t = e.target.closest("button");
-  if (!t) return;
-  if (t.dataset.q) {
-    if (!S.me) return askName();
-    enqueueSheet(Number(t.dataset.q));
-  } else if (t.dataset.fav) {
-    if (!S.me) return askName();
-    const s = S.songs.find((x) => x.id === Number(t.dataset.fav));
-    await api(`/api/songs/${s.id}/favorite`, { method: "POST", body: { player_id: S.me.id, on: !s.my_favorite } });
-    s.my_favorite = s.my_favorite ? 0 : 1;
-    renderSongs();
-  }
+$("#songs").addEventListener("click", (e) => {
+  const play = e.target.closest("[data-play]");
+  if (play) return needMe(() => playNow(Number(play.dataset.play), [S.me.id], "solo"));
+  const row = e.target.closest("[data-s]");
+  if (row) needMe(() => songSheet(Number(row.dataset.s)));
 });
 
-// ¿Cómo la cantás? Solo o con amigos (dueto, batalla, pasar el micro)
-async function enqueueSheet(songId) {
+function playNow(songId, players, mode) {
+  const busy = !!S.room.now;
+  room.send({ type: "play", song_id: songId, player_id: players[0], players, mode });
+  closeSheet();
+  navigator.vibrate?.(30);
+  if (!busy) toast("¡Ahí va! Mirá la tele 🎤");
+}
+
+// El tema elegido: cantarlo ya o anotarse, solo o con amigos.
+async function songSheet(songId) {
   const song = S.songs.find((s) => s.id === songId);
+  if (!song) return;
   S.players = await api("/api/players").catch(() => S.players);
-  let mode = "solo";
+  let mode = "solo", friends = false;
   const mates = new Set();
+  const ready = song.status === "ready";
   const render = () => {
     const others = S.players.filter((p) => p.id !== S.me.id);
-    sheet(`<h2>${esc(songName(song))}</h2><p>¿Cómo la cantás?</p>
-      <div class="modes">${Object.entries(MODES).map(([k, m]) => `<button data-mode="${k}" class="${k === mode ? "on" : ""}"><b>${m.label}</b><small>${m.d}</small></button>`).join("")}</div>
-      ${mode !== "solo" ? `<p>¿Con quién? ${mode === "duo" ? "(elegí 1)" : "(hasta 3)"}</p><div class="people">${others.map((p) => `<button data-mate="${p.id}" class="${mates.has(p.id) ? "on" : ""}" style="--c:${p.color}">${esc(p.avatar || "")} ${esc(p.name)}</button>`).join("") || "<p>Todavía no hay más jugadores: que se anoten desde su celu.</p>"}</div>` : ""}
-      <button class="primary" id="doQueue">＋ Anotarme en la cola</button>`);
+    const busy = !!S.room.now;
+    sheet(`<div class="hero" style="background-image:url('${esc(cover(song))}')"></div>
+      <div><small class="g" style="--g:${GCOLORS[song.genre] || "#b9aecb"}">${esc(song.genre || "")}</small><h2>${esc(songName(song))}</h2><p>${esc(songArtist(song))}${song.duration ? ` · ${fmtTime(song.duration)}` : ""}</p></div>
+      ${ready ? `<button class="primary huge" id="doPlay">${busy ? "▶ Cantarla después de este" : "▶ Cantar ahora"}</button>` : `<p class="hint">Se está preparando (${Math.round(song.progress * 100)}%). Anotate y arranca sola cuando esté lista.</p>`}
+      <button id="doQueue">＋ Anotarme en la cola</button>
+      <button class="ghost" id="friends">${friends ? "▾" : "▸"} Con amigos: dueto, batalla, pasar el micro</button>
+      ${friends ? `<div class="modes">${Object.entries(MODES).map(([k, m]) => `<button data-mode="${k}" class="${k === mode ? "on" : ""}"><b>${m.label}</b><small>${m.d}</small></button>`).join("")}</div>
+      ${mode !== "solo" ? `<p>¿Con quién? ${mode === "duo" ? "(elegí 1)" : "(hasta 3)"}</p><div class="people">${others.map((p) => `<button data-mate="${p.id}" class="${mates.has(p.id) ? "on" : ""}" style="--c:${p.color}">${esc(p.avatar || "")} ${esc(p.name)}</button>`).join("") || "<p>Todavía no hay más jugadores: que se anoten desde su celu.</p>"}</div>` : ""}` : ""}
+      <button class="ghost" id="fav">${song.my_favorite ? "★ Quitar de mis favoritas" : "☆ Agregar a mis favoritas"}</button>`);
   };
   render();
-  $("#sheet").onclick = (e) => {
-    const m = e.target.closest("[data-mode]"), p = e.target.closest("[data-mate]");
+  const who = () => {
+    if (mode !== "solo" && !mates.size) { toast("Elegí con quién la cantás"); return null; }
+    return [S.me.id, ...mates];
+  };
+  $("#sheet").onclick = async (e) => {
+    const m = e.target.closest("[data-mode]"), p = e.target.closest("[data-mate]"), id = e.target.closest("button")?.id;
     if (m) {
       mode = m.dataset.mode;
       if (mode === "duo" && mates.size > 1) mates.clear();
       render();
     } else if (p) {
-      const id = Number(p.dataset.mate);
-      if (mates.has(id)) mates.delete(id);
+      const pid = Number(p.dataset.mate);
+      if (mates.has(pid)) mates.delete(pid);
       else {
         if (mode === "duo") mates.clear();
-        if (mates.size < 3) mates.add(id);
+        if (mates.size < 3) mates.add(pid);
       }
       render();
-    } else if (e.target.id === "doQueue") {
-      if (mode !== "solo" && !mates.size) return toast("Elegí con quién la cantás");
-      const players = [S.me.id, ...mates];
-      room.send({ type: "enqueue", song_id: songId, player_id: S.me.id, players, mode: mode === "solo" ? "solo" : mode });
+    } else if (id === "friends") {
+      friends = !friends;
+      if (!friends) { mode = "solo"; mates.clear(); }
+      render();
+    } else if (id === "doPlay") {
+      const pl = who();
+      if (pl) playNow(songId, pl, mode);
+    } else if (id === "doQueue") {
+      const pl = who();
+      if (!pl) return;
+      room.send({ type: "enqueue", song_id: songId, player_id: S.me.id, players: pl, mode });
       closeSheet();
-      toast("¡Anotado en la cola!");
+      toast(S.room.now || S.room.queue.length ? "¡Anotado en la cola!" : "¡Anotado! Arranca en unos segundos");
       navigator.vibrate?.(30);
+    } else if (id === "fav") {
+      await api(`/api/songs/${song.id}/favorite`, { method: "POST", body: { player_id: S.me.id, on: !song.my_favorite } }).catch((err) => toast(err.message));
+      song.my_favorite = song.my_favorite ? 0 : 1;
+      render();
+      renderSongs();
     }
   };
 }
 
 // ---------- agregar ----------
-$("#addForm").addEventListener("submit", async (e) => {
+$("#addForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (!S.me) return askName();
+  needMe(search);
+});
+async function search() {
   const input = $("#addInput").value.trim();
   if (!input) return;
   $("#results").innerHTML = '<div class="empty">Buscando…</div>';
   try {
     const r = await api("/api/songs", { method: "POST", body: { input, player_id: S.me.id, queue: true } });
     if (r.results) {
-      $("#results").innerHTML = r.results.map((x) => `<div class="item">
+      $("#results").innerHTML = r.results.map((x) => `<div class="song">
         <div class="img" style="background-image:url('${esc(x.thumbnail)}')"></div>
-        <div style="min-width:0"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.channel)} · ${fmtTime(x.duration)}</div></div>
-        <div class="acts"><button class="primary" data-url="${esc(x.url)}" data-title="${esc(x.title)}" data-thumb="${esc(x.thumbnail)}">Elegir</button></div></div>`).join("") || '<div class="empty">Nada en YouTube.</div>';
+        <div class="txt"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.channel)} · ${fmtTime(x.duration)}</div></div>
+        <button class="primary" data-url="${esc(x.url)}" data-title="${esc(x.title)}" data-thumb="${esc(x.thumbnail)}">Elegir</button></div>`).join("") || '<div class="empty">Nada en YouTube.</div>';
     } else if (r.playlist) {
       $("#results").innerHTML = `<div class="empty">Es una lista de ${r.playlist.items.length} temas: agregala desde la tele (Agregar → Lista de YouTube).</div>`;
     } else {
@@ -171,7 +240,7 @@ $("#addForm").addEventListener("submit", async (e) => {
     $("#results").innerHTML = "";
     toast(err.message);
   }
-});
+}
 $("#results").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-url]");
   if (!b) return;
@@ -216,32 +285,40 @@ function renderRoom() {
   $("#qc").hidden = !queue.length;
   $("#qc").textContent = queue.length;
   $("#now").hidden = !now;
-  if (now) $("#now").innerHTML = `<small>Cantando ahora ${now.mode && now.mode !== "solo" ? `· ${MODES[now.mode]?.label || ""}` : ""}</small><div>${whoHtml(now)} · ${esc(songName(now.song))}</div>`;
+  if (now) {
+    const next = queue[0];
+    $("#now").innerHTML = `<div class="img" style="background-image:url('${esc(cover(now.song))}')"></div>
+      <div class="txt"><small>Sonando ${now.mode && now.mode !== "solo" ? `· ${MODES[now.mode]?.label || ""}` : ""}</small><div class="t">${esc(songName(now.song))}</div><div class="a">${whoHtml(now)}${next ? ` · después: ${esc(songName(next.song))}` : ""}</div></div>
+      <button data-c="toggle" aria-label="Pausa">⏯</button><button data-c="skip" aria-label="Terminar">⏭</button>`;
+  }
   $("#queue").innerHTML = queue.length ? queue.map((q, i) => {
     const mine = S.me && (q.players || []).includes(S.me.id);
     const ready = q.song?.status === "ready";
-    return `<div class="item">
+    return `<div class="song">
       <div class="img" style="background-image:url('${esc(cover(q.song))}')"></div>
-      <div style="min-width:0"><div class="t">${i + 1}. ${esc(songName(q.song))}</div>
+      <div class="txt"><div class="t">${i + 1}. ${esc(songName(q.song))}</div>
         <div class="a">${whoHtml(q)} ${q.mode !== "solo" ? `· ${MODES[q.mode]?.label || ""}` : ""}${ready ? "" : ` · preparándose ${Math.round((q.song?.progress || 0) * 100)}%`}</div></div>
-      <div class="acts">${mine ? `<button data-rm="${q.qid}">✕</button>` : ""}</div></div>`;
-  }).join("") : '<div class="empty">La cola está vacía. ¡Anotate!</div>';
+      ${mine ? `<button data-rm="${q.qid}" aria-label="Sacar">✕</button>` : ""}</div>`;
+  }).join("") : '<div class="empty">La cola está vacía.<br>Elegí un tema en «Temas» y tocá ▶ para cantarlo.</div>';
   $$("input[data-k]").forEach((el) => {
     const k = el.dataset.k;
     if (document.activeElement !== el && options[k] != null) el.value = options[k];
     el.nextElementSibling.textContent = `${Math.round(el.value * 100)}%`;
   });
   $$("#presets button").forEach((b) => b.classList.toggle("on", b.dataset.preset === options.preset));
-  $("#rank").innerHTML = ranking.length ? ranking.map((r, i) => `<div class="item" style="grid-template-columns:2rem 1fr auto">
-      <b>${["🥇", "🥈", "🥉"][i] || i + 1}</b><div><div class="t" style="color:${r.color}">${esc(r.avatar || "")} ${esc(r.name)}</div><div class="a">${r.songs} temas · mejor ${r.best}</div></div><b>${r.total}</b></div>`).join("")
+  $("#rank").innerHTML = ranking.length ? ranking.map((r, i) => `<div class="song rank">
+      <b class="pos">${["🥇", "🥈", "🥉"][i] || i + 1}</b><div class="txt"><div class="t" style="color:${r.color}">${esc(r.avatar || "")} ${esc(r.name)}</div><div class="a">${r.songs} temas · mejor ${r.best}</div></div><b>${r.total}</b></div>`).join("")
     : '<div class="empty">Todavía no hay puntajes.</div>';
 }
-$("#queue").addEventListener("click", (e) => { if (e.target.dataset.rm) room.send({ type: "dequeue", qid: Number(e.target.dataset.rm) }); });
-$$(".pad button").forEach((b) => b.addEventListener("click", () => {
-  if (b.dataset.c === "stop" && !confirm("¿Salir de la canción que está sonando?")) return;
-  room.send({ type: "control", action: b.dataset.c, value: b.dataset.v ? Number(b.dataset.v) : null });
+$("#queue").addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (b) room.send({ type: "dequeue", qid: Number(b.dataset.rm) }); });
+function control(c, v) {
+  if (c === "stop" && !confirm("¿Salir del tema que está sonando?")) return;
+  if (c === "skip" && !confirm("¿Terminar el tema que está sonando?")) return;
+  room.send({ type: "control", action: c, value: v ?? null });
   navigator.vibrate?.(15);
-}));
+}
+$$(".pad button").forEach((b) => b.addEventListener("click", () => control(b.dataset.c, b.dataset.v ? Number(b.dataset.v) : null)));
+$("#now").addEventListener("click", (e) => { const b = e.target.closest("button[data-c]"); if (b) control(b.dataset.c); else showTab("control"); });
 let guideDefault = 0.15;
 api("/api/settings").then((p) => { guideDefault = p.guide_default ?? 0.15; }).catch(() => {});
 $("#presets").innerHTML = Object.entries(MIX_PRESETS).map(([k, p]) => `<button data-preset="${k}">${p.label}</button>`).join("");
@@ -264,7 +341,9 @@ const room = connectRoom((msg) => {
   } else if (msg.type === "song") {
     const i = S.songs.findIndex((s) => s.id === msg.song.id);
     if (i >= 0) {
+      const genreChanged = S.songs[i].genre !== msg.song.genre;
       S.songs[i] = { ...S.songs[i], ...msg.song };
+      if (genreChanged) renderGenres();
       renderSongs();
     } else {
       clearTimeout(songsTimer);
@@ -272,11 +351,16 @@ const room = connectRoom((msg) => {
     }
   } else if (msg.type === "deleted") {
     S.songs = S.songs.filter((s) => s.id !== msg.song_id);
+    renderGenres();
     renderSongs();
+  } else if (msg.type === "notice") {
+    toast(msg.text);
   }
-}, (ok) => { if (ok) room.send({ type: "hello", role: "phone" }); });
+}, (ok) => {
+  $("#net").hidden = ok;
+  if (ok) { room.send({ type: "hello", role: "phone" }); loadSongs(); }
+});
 
 api("/api/info").then((i) => { S.info = i; renderMe(); }).catch(() => {});
 renderMe();
 if (!S.me) askName();
-loadSongs();

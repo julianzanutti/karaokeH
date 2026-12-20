@@ -64,6 +64,8 @@ MIGRATIONS = {
         "chords": "TEXT NOT NULL DEFAULT ''",  # '' sin analizar | web (cifrado de internet) | audio | none
         "bpm": "REAL NOT NULL DEFAULT 0",
         "song_key": "TEXT NOT NULL DEFAULT ''",  # tonalidad, ej. "Bm"
+        # 3.3
+        "genre": "TEXT NOT NULL DEFAULT ''",  # Cumbia, Pop latino, Balada... (lo adivina al bajarlo; se puede cambiar)
     },
     "players": {
         "avatar": "TEXT NOT NULL DEFAULT ''",
@@ -79,7 +81,7 @@ MIGRATIONS = {
 SONG_FIELDS = {
     "url", "title", "artist", "track", "duration", "thumbnail", "status", "progress", "stage", "error",
     "lyrics_source", "lyrics_offset", "language", "favorite", "play_count", "last_played", "youtube_id",
-    "options", "duet", "source", "avail", "done", "rev", "chords", "bpm", "song_key",
+    "options", "duet", "source", "avail", "done", "rev", "chords", "bpm", "song_key", "genre",
 }
 PLAYER_COLORS = ["#ff3d7f", "#3dd6ff", "#ffd23d", "#5dff9b", "#b43dff", "#ff8a3d", "#3dffb4", "#ff3df2"]
 AVATARS = ["🎤", "🎸", "🥁", "🎹", "🎷", "🦊", "🐱", "🐸", "🦄", "🐙", "👽", "🤖", "🔥", "⭐", "🌈", "💎"]
@@ -172,8 +174,8 @@ class DB:
         args: list[Any] = [player_id] if player_id else []
         if query:
             for word in query.split():
-                sql += " AND (s.title LIKE ? OR s.artist LIKE ? OR s.track LIKE ?)"
-                args += [f"%{word}%"] * 3
+                sql += " AND (s.title LIKE ? OR s.artist LIKE ? OR s.track LIKE ? OR s.genre LIKE ?)"
+                args += [f"%{word}%"] * 4
         if only_ready:
             sql += " AND s.status = 'ready'"
         if favorites_only:

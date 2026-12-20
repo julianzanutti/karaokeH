@@ -591,6 +591,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     async def retry(sid: int) -> dict[str, Any]:
         need_song(sid)
         db.update_song(sid, status="queued", error="", stage="En cola")
+        pipeline.forget_tries(sid)  # a mano: vuelve a tener sus 4 intentos
         pipeline.enqueue(sid)
         return db.get_song(sid)
 
@@ -599,7 +600,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         """Editar los datos del tema y sus ajustes propios (tono, velocidad, recorte, mezcla, nombres del dueto)."""
         song = need_song(sid)
         fields: dict[str, Any] = {}
-        for k in ("title", "artist", "track"):
+        for k in ("title", "artist", "track", "genre"):
             if k in payload:
                 fields[k] = " ".join(str(payload[k]).split())[:200]
         if "options" in payload and isinstance(payload["options"], dict):
@@ -905,6 +906,17 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         if kind == "enqueue":
             need_song(int(msg["song_id"]))
             room.add(int(msg["song_id"]), msg.get("player_id"), msg.get("players"), msg.get("mode", "solo"))
+            if msg.get("first"):
+                room.queue.insert(0, room.queue.pop())
+        elif kind == "play":  # desde el celular: "cantar ahora". Si no suena nada arranca ya; si no, va primera en la cola
+            song = need_song(int(msg["song_id"]))
+            it = room.item(song["id"], msg.get("players"), msg.get("mode", "solo"), msg.get("player_id"))
+            if room.now is None and song["status"] == "ready":
+                room.now = it
+            else:
+                room.queue.insert(0, it)
+                await ws.send_text(json.dumps({"type": "notice", "text": "Queda primera: arranca cuando termine el tema que suena"
+                                               if room.now else "Se está preparando: arranca apenas esté lista"}, ensure_ascii=False))
         elif kind == "clear":
             room.queue = []
         elif kind == "dequeue":

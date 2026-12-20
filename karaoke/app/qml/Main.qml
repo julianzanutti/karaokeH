@@ -38,7 +38,7 @@ Window {
             if (loader.item.closed) loader.item.closed()
             page = h[0]
             loader.setSource(h[0] + ".qml", { params: h[1] || {} })
-        } else if (page !== "Songs") { app.sfx("back"); go("Songs") }
+        } else if (page !== "Songs" && page !== "Inicio") { app.sfx("back"); go("Songs") }
         else dialog("Confirm", { heading: "¿Salir de KaraokeH?", text: "La cola y el ranking de esta noche quedan guardados.", yes: "Salir", reply: v => { if (v) ui.close() } })
     }
     function shift(d) {
@@ -62,6 +62,7 @@ Window {
 
     // ---------------------------------------------------------------- teclado y mando: todo pasa por acá
     function act(a) {
+        if (upNext.visible && (a === "back" || a === "start")) { if (a === "back") app.waitUpNext(); else app.playUpNext(); return }
         const s = Nav.scope()
         if (s && s.input && s.input(a)) return
         if (a === "up" || a === "down" || a === "left" || a === "right") Nav.move(a)
@@ -102,7 +103,7 @@ Window {
         }
         Loader {
             id: loader
-            anchors { fill: parent; topMargin: bar.height }
+            anchors { fill: parent; topMargin: bar.visible ? bar.height : 0 }
             visible: !ui.onStage
             opacity: 0
             onLoaded: {
@@ -118,7 +119,7 @@ Window {
         // ------------------------------------------------------------ barra de arriba
         Item {
             id: bar
-            visible: !ui.onStage
+            visible: !ui.onStage && ui.page !== "Inicio"
             anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
             height: Theme.px(112)
             Row {
@@ -126,6 +127,14 @@ Window {
                 spacing: Theme.px(14)
                 T { text: "Karaoke"; title: true; size: 38; anchors.verticalCenter: parent.verticalCenter }
                 Rectangle { width: h.width + Theme.px(20); height: Theme.px(48); radius: Theme.px(10); color: Theme.accent; rotation: -6; anchors.verticalCenter: parent.verticalCenter; T { id: h; anchors.centerIn: parent; text: "H"; title: true; size: 38 } }
+                Rectangle { // modo: karaoke o ensayo (toca para cambiar)
+                    readonly property bool ens: app.appMode === "ensayo"
+                    width: mo.implicitWidth + Theme.px(40); height: Theme.px(50); anchors.verticalCenter: parent.verticalCenter; radius: height / 2
+                    color: mh.hovered ? Theme.text : ens ? "#2a9fd0" : Qt.alpha(Theme.accent, 0.85)
+                    T { id: mo; anchors.centerIn: parent; text: (parent.ens ? "🎸 Ensayo" : "🎤 Karaoke") + "  ⇄"; title: true; size: 21; color: mh.hovered ? Theme.ink : "white" }
+                    HoverHandler { id: mh; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: { app.sfx("open"); ui.go("Inicio") } }
+                }
                 Rectangle {
                     visible: app.newsObj.found; anchors.verticalCenter: parent.verticalCenter
                     width: nue.implicitWidth + Theme.px(32); height: Theme.px(46); radius: height / 2; color: nh.hovered ? Theme.text : Theme.accent
@@ -136,7 +145,8 @@ Window {
             }
             Row {
                 anchors.centerIn: parent
-                spacing: Theme.px(6)
+                anchors.horizontalCenterOffset: Theme.px(70)
+                spacing: Theme.px(2)
                 PadKey { action: "lb"; size: 20; anchors.verticalCenter: parent.verticalCenter; opacity: ui.top ? 1 : 0.2 }
                 Item { width: Theme.px(10); height: 1 }
                 Repeater {
@@ -144,10 +154,10 @@ Window {
                     Item {
                         required property var modelData
                         readonly property bool on: ui.page === modelData[0] || (!ui.top && modelData[0] === "Songs")
-                        readonly property int badge: modelData[0] === "Queue" ? app.roomMap.queue.length : modelData[0] === "Add" ? app.preparing.length : 0
-                        width: lbl.implicitWidth + Theme.px(44); height: Theme.px(60)
-                        Rectangle { anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter } width: parent.on ? parent.width - Theme.px(44) : 0; height: Theme.px(5); radius: 3; color: Theme.accent; Behavior on width { NumberAnimation { duration: Theme.mid; easing.type: Easing.OutCubic } } }
-                        T { id: lbl; anchors.centerIn: parent; text: modelData[1]; title: true; size: 28; color: parent.on || hh.hovered ? Theme.text : Theme.soft }
+                        readonly property int badge: modelData[0] === "Queue" ? app.roomMap.queue.length : modelData[0] === "Add" ? app.wipCount : 0
+                        width: lbl.implicitWidth + Theme.px(badge > 0 ? 62 : 34); height: Theme.px(60)
+                        Rectangle { anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter } width: parent.on ? lbl.implicitWidth : 0; height: Theme.px(5); radius: 3; color: Theme.accent; Behavior on width { NumberAnimation { duration: Theme.mid; easing.type: Easing.OutCubic } } }
+                        T { id: lbl; anchors { horizontalCenter: parent.horizontalCenter; horizontalCenterOffset: parent.badge > 0 ? -Theme.px(14) : 0; verticalCenter: parent.verticalCenter } text: modelData[1]; title: true; size: 26; color: parent.on || hh.hovered ? Theme.text : Theme.soft }
                         Rectangle { visible: parent.badge > 0; anchors { left: lbl.right; leftMargin: Theme.px(2); top: lbl.top; topMargin: -Theme.px(6) } width: Math.max(height, bt.implicitWidth + Theme.px(12)); height: Theme.px(28); radius: height / 2; color: Theme.gold; T { id: bt; anchors.centerIn: parent; text: parent.parent.badge; title: true; size: 19; color: Theme.ink } }
                         HoverHandler { id: hh; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: { app.sfx("open"); ui.go(modelData[0]) } }
@@ -163,7 +173,7 @@ Window {
                     width: cel.implicitWidth + Theme.px(40); height: Theme.px(54); radius: height / 2; color: ch.hovered ? Theme.text : Theme.raised
                     Row { id: cel; anchors.centerIn: parent; spacing: Theme.px(10)
                         Icon { code: 0xE8EA; size: 22; color: ch.hovered ? Theme.ink : Theme.text; anchors.verticalCenter: parent.verticalCenter }
-                        T { text: app.roomMap.phones.length ? app.roomMap.phones.join(", ") : "Sumar celular"; size: 23; color: ch.hovered ? Theme.ink : Theme.text; width: Math.min(implicitWidth, Theme.px(260)); anchors.verticalCenter: parent.verticalCenter } }
+                        T { text: app.roomMap.phones.length ? app.roomMap.phones.join(", ") : "Celulares"; size: 23; color: ch.hovered ? Theme.ink : Theme.text; width: Math.min(implicitWidth, Theme.px(260)); anchors.verticalCenter: parent.verticalCenter } }
                     HoverHandler { id: ch; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: ui.dialog("Phones") }
                 }
@@ -211,6 +221,25 @@ Window {
             }
         }
     }
+    // ---- la cola avanza sola: "le toca a ..." con unos segundos para cancelar
+    Rectangle {
+        id: upNext
+        property var info: null
+        property real secs: 0
+        visible: !!info && !ui.onStage
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(40) }
+        width: Theme.px(1100); height: Theme.px(170); radius: Theme.px(34); color: "#f51d1429"; border.width: Theme.px(3); border.color: Theme.accent
+        Connections { target: app; function onUpNext(v) { upNext.info = v; if (v) { upNext.secs = v.seconds; app.sfx("open") } } }
+        Timer { running: upNext.visible; interval: 1000; repeat: true; onTriggered: upNext.secs = Math.max(0, upNext.secs - 1) }
+        Cover { id: unc; anchors { left: parent.left; leftMargin: Theme.px(24); verticalCenter: parent.verticalCenter } width: Theme.px(216); height: Theme.px(122); source: upNext.info ? upNext.info.cover : ""; label: upNext.info ? upNext.info.title : "" }
+        Column { anchors { left: unc.right; leftMargin: Theme.px(28); right: unBtns.left; rightMargin: Theme.px(20); verticalCenter: parent.verticalCenter } spacing: Theme.px(4)
+            T { text: "Le toca a " + (upNext.info ? upNext.info.who : ""); size: 26; color: Theme.gold; width: parent.width }
+            T { text: upNext.info ? upNext.info.title : ""; title: true; size: 44; width: parent.width }
+            T { text: "Empieza en " + upNext.secs + " s"; size: 24; color: Theme.soft } }
+        Row { id: unBtns; anchors { right: parent.right; rightMargin: Theme.px(28); verticalCenter: parent.verticalCenter } spacing: Theme.px(14)
+            Btn { text: "Ya"; primary: true; size: 26; navigable: false; onActivated: app.playUpNext() }
+            Btn { text: "Esperar"; size: 26; navigable: false; onActivated: app.waitUpNext() } }
+    }
     DropArea {
         anchors.fill: parent
         onEntered: d => d.accepted = d.hasUrls && !ui.onStage
@@ -233,5 +262,5 @@ Window {
         }
         function onClosed() { if (ui.page === "Results") ui.go("Songs"); Qt.callLater(Nav.ensure) }
     }
-    Component.onCompleted: { go(firstPage || "Songs"); requestActivate() }
+    Component.onCompleted: { go(firstPage || "Inicio"); requestActivate() }
 }

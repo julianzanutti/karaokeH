@@ -23,7 +23,7 @@ Item {
     property bool mixing: false
     readonly property bool paused: st.status === "paused"
     readonly property bool practicing: st.practicing
-    readonly property bool chordsOn: practicing || (pr.chords_in_karaoke && !!st.chordView.ok)
+    readonly property bool chordsOn: practicing || (pr.chords_in_karaoke && app.appMode === "ensayo" && !!st.chordView.ok)
 
     onVisibleChanged: if (visible) { Nav.push(sv); count = -1; mixing = false } else { Nav.pop(sv); video.stop() }
     onPausedChanged: if (!paused) mixing = false; else Qt.callLater(() => Nav.focus(resume, true))

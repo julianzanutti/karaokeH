@@ -146,7 +146,11 @@ def _read_demucs(src: Path) -> tuple[dict, dict]:
 
 
 def load(models_dir: Path, name: str, dev: str, say: Callable[[float], None] | None = None):
-    """La red lista para usar (queda cargada hasta unload)."""
+    """La red lista para usar (queda cargada hasta unload). Antes se hace lugar en la placa (ver karaoke/gpu.py)."""
+    if dev == "cuda":
+        from ..gpu import gpu
+
+        gpu.ensure(name)
     with _lock:
         if name in _loaded:
             return _loaded[name]

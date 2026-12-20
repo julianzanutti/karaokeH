@@ -22,6 +22,8 @@ Page {
             { k: "show_score", t: "Puntaje mientras se canta", i: "Apagado, el puntaje se ve recién al final." },
             { k: "show_keys", t: "Ayuda de botones abajo", i: "Qué hace cada botón mientras se canta." },
             { k: "fullscreen", t: "Pantalla completa", i: "También con F11." } ]],
+        ["Modo", [
+            { k: "_mode", t: "Cómo se usa", i: "Karaoke: simple, para cantar con amigos o en familia. Ensayo: suma acordes, instrumentos y metrónomo para músicos. También se cambia tocando el botón de arriba a la izquierda." } ]],
         ["Músicos", [
             { k: "instrument", t: "Instrumento de siempre", o: [["voz", "Voz (karaoke)"], ["guitarra", "Guitarra"], ["piano", "Piano"], ["bajo", "Bajo"], ["bateria", "Batería"]], i: "Con qué se abre cada tema. Igual se cambia al prepararlo, arriba a la derecha." },
             { k: "chord_names", t: "Nombre de los acordes", o: [["american", "Americano (C D E)"], ["latin", "Latino (Do Re Mi)"]], i: "Cómo se escriben los acordes en pantalla y en el cifrado." },
@@ -107,7 +109,7 @@ Page {
                     id: row
                     required property var modelData
                     readonly property var r: modelData
-                    readonly property string kind: r.k === "_mics" ? "mics" : r.k === "_pc" ? "pc" : r.b ? "btn" : r.k === "_out" || r.o ? "spin" : r.max !== undefined ? "slide" : "tog"
+                    readonly property string kind: r.k === "_mics" ? "mics" : r.k === "_pc" ? "pc" : r.b ? "btn" : r.k === "_out" || r.k === "_mode" || r.o ? "spin" : r.max !== undefined ? "slide" : "tog"
                     readonly property bool hot: { for (let i = Nav.current; i; i = i.parent) if (i === row) return true; return false }
                     onHotChanged: if (hot) p.info = r.i
                     width: col.width; height: kind === "mics" ? mics.implicitHeight : kind === "pc" ? pc.implicitHeight + Theme.px(20) : Theme.px(76)
@@ -116,7 +118,7 @@ Page {
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                         sourceComponent: row.kind === "spin" ? spinC : row.kind === "slide" ? slideC : row.kind === "tog" ? togC : row.kind === "btn" ? btnC : null
                     }
-                    Component { id: spinC; Spin { options: row.r.k === "_out" ? app.outputs : row.r.o.map(x => ({ v: x[0], t: x[1] })); value: row.r.k === "_out" ? app.outputId : p.pr[row.r.k]; onPicked: v => row.r.k === "_out" ? app.setOutput(v) : app.setPref(row.r.k, v) } }
+                    Component { id: spinC; Spin { options: row.r.k === "_out" ? app.outputs : row.r.k === "_mode" ? [{ v: "karaoke", t: "🎤 Karaoke" }, { v: "ensayo", t: "🎸 Ensayo" }] : row.r.o.map(x => ({ v: x[0], t: x[1] })); value: row.r.k === "_out" ? app.outputId : row.r.k === "_mode" ? app.appMode : p.pr[row.r.k]; onPicked: v => row.r.k === "_out" ? app.setOutput(v) : row.r.k === "_mode" ? app.setAppMode(v) : app.setPref(row.r.k, v) } }
                     Component { id: slideC; Slide { from: row.r.min; to: row.r.max; step: row.r.s || 0.05; fmt: row.r.f || (v => Math.round(v * 100) + " %"); value: p.pr[row.r.k]; onChanged: v => app.setPref(row.r.k, v) } }
                     Component { id: togC; Toggle { on: !!p.pr[row.r.k]; onToggled: v => app.setPref(row.r.k, v) } }
                     Component { id: btnC; Btn { text: row.r.k === "_update" ? app.newsObj.button : row.r.b; primary: row.r.k === "_update" && app.newsObj.found; danger: row.r.k === "_reset"; onActivated: p.press(row.r.k) } }

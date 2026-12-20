@@ -7,7 +7,7 @@ Dialog {
     Row {
         width: parent.width; spacing: Theme.px(40)
         Repeater {
-            model: [["m", "Elegir temas", "Buscar, agregar y anotarse en la cola.", app.infoMap.mobile_url || ""], ["mic", "Usarlo de micrófono", "Tu voz sale por los parlantes. La primera vez el celular avisa que el sitio no es seguro: tocá Avanzado y Continuar.", app.infoMap.mic_url || ""]]
+            model: [["m", "Elegir temas desde el celu", "Escaneá con la cámara. Buscás un tema, tocás ▶ y suena en la tele. También la cola, pausa, volumen y agregar temas nuevos.", app.infoMap.mobile_url || ""], ["mic", "Usarlo de micrófono", "Opcional. Tu voz sale por los parlantes. La primera vez el celular avisa que el sitio no es seguro: tocá Avanzado y Continuar.", app.infoMap.mic_url || ""]]
             Column {
                 required property var modelData
                 width: (parent.width - Theme.px(40)) / 2; spacing: Theme.px(16)

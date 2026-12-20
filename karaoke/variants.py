@@ -68,6 +68,10 @@ def make_variant(stems: Path, key: int, tempo: float,
                 cmd = [ffmpeg_exe(), "-y", "-v", "error", "-i", str(src), "-af", af, "-sample_fmt", "s16",
                        "-c:a", "flac", str(dst)]
                 r = subprocess.run(cmd, capture_output=True, text=True)
+                if r.returncode != 0 and "rubberband" in r.stderr.lower():
+                    # ffmpeg sin rubberband (puede pasar en la Mac): tono por remuestreo, suena menos natural pero anda
+                    cmd[cmd.index("-af") + 1] = simple_filter(pitch, tempo)
+                    r = subprocess.run(cmd, capture_output=True, text=True)
                 if r.returncode != 0:
                     raise RuntimeError(f"No se pudo cambiar el tono: {r.stderr.strip()[-300:]}")
             done[0] += 1
@@ -80,6 +84,20 @@ def make_variant(stems: Path, key: int, tempo: float,
         tmp.rename(out)
         prune(stems)
         return f"stems/{name}"
+
+
+def simple_filter(pitch: float, tempo: float) -> str:
+    """Lo mismo que rubberband con filtros que trae cualquier ffmpeg: se cambia la frecuencia (sube el tono y acelera)
+    y atempo devuelve la velocidad pedida (cada atempo acepta de 0,5 a 2)."""
+    rest, parts = tempo / pitch, []
+    while rest > 2.0:
+        parts.append("atempo=2.0")
+        rest /= 2.0
+    while rest < 0.5:
+        parts.append("atempo=0.5")
+        rest /= 0.5
+    parts.append(f"atempo={rest:.6f}")
+    return f"asetrate={44100 * pitch:.3f},aresample=44100," + ",".join(parts)
 
 
 def prune(stems: Path, keep: int = KEEP) -> None:

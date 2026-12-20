@@ -28,10 +28,10 @@ def fake(monkeypatch, tmp_path, tag="v99.0.0", digest=None, body=b"instalador"):
     monkeypatch.setattr(actualizar, "home", lambda: tmp_path)
     digest = digest if digest is not None else "sha256:" + hashlib.sha256(body).hexdigest()
     rel = {"tag_name": tag, "body": "cambios", "assets": [
-        {"name": "KaraokeH-Instalador.exe", "browser_download_url": "https://x/i.exe", "size": len(body), "digest": digest}]}
+        {"name": "KaraokeH-Instalador" + actualizar.KIND, "browser_download_url": "https://x/i" + actualizar.KIND, "size": len(body), "digest": digest}]}
 
     def answer(req):
-        return httpx.Response(200, content=body) if req.url.path.endswith(".exe") else httpx.Response(200, json=rel)
+        return httpx.Response(200, content=body) if req.url.path.endswith(actualizar.KIND) else httpx.Response(200, json=rel)
 
     client = httpx.Client(transport=httpx.MockTransport(answer))
     monkeypatch.setattr(httpx, "get", lambda u, **k: client.get(u))
@@ -57,4 +57,4 @@ def test_wrong_fingerprint_is_never_run(monkeypatch, tmp_path, digest):
     fake(monkeypatch, tmp_path, digest=digest)
     with pytest.raises(RuntimeError):
         actualizar.download(actualizar.latest(), lambda p: None)
-    assert not list(tmp_path.rglob("*.exe"))
+    assert not list(tmp_path.rglob("*" + actualizar.KIND))

@@ -117,3 +117,22 @@ def test_only_one_brain(tmp_path):
     code = "import sys; from pathlib import Path; from karaoke.__main__ import only_one; sys.exit(0 if only_one(Path(sys.argv[1])) else 4)"
     r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=str(Path(__file__).parent.parent))
     assert r.returncode == 4  # el segundo no puede
+
+
+def test_tono_sin_rubberband():
+    """Si el ffmpeg no trae rubberband (Mac), el filtro de repuesto deja la velocidad pedida y atempo en su rango."""
+    import re
+
+    from karaoke.variants import simple_filter
+
+    for key in (-6, -1, 0, 3, 6):
+        for tempo in (0.5, 0.8, 1.0, 1.25):
+            p = 2 ** (key / 12)
+            f = simple_filter(p, tempo)
+            rate = float(re.search(r"asetrate=([\d.]+)", f)[1]) / 44100
+            ts = [float(x) for x in re.findall(r"atempo=([\d.]+)", f)]
+            assert all(0.5 <= t <= 2.0 for t in ts)
+            total = rate
+            for t in ts:
+                total *= t
+            assert abs(total - tempo) < 1e-3 and abs(rate - p) < 1e-3

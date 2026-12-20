@@ -71,7 +71,7 @@ Page {
             { k: "lite_mode", t: "Modo liviano", i: "Sin partículas ni brillos, para PCs justas." },
             { k: "animations", t: "Animaciones", o: [["full", "Completas"], ["reduced", "Mínimas"]], i: "«Mínimas» saca los movimientos de los menús." },
             { k: "bg_animated", t: "Fondo animado", i: "Las luces que se mueven detrás de los menús." } ]],
-        ["Esta PC", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
+        [Theme.win ? "Esta PC" : "Esta Mac", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
     ]
     function opened() { app.refreshDevices(); app.call("GET", "/api/storage", {}, r => { if (p) p.storage = r }) }
     function closed() { app.testMics(false) }

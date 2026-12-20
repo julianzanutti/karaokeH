@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
@@ -59,7 +60,7 @@ class News(QObject):
             self.app.toast("No se pudo mirar: fijate la conexión" if isinstance(out, Exception)
                            else f"Ya tenés la última versión ({__version__})")
         elif self.new and not asked:
-            self.app.toast(f"Hay una versión nueva de KaraokeH ({self.new['version']}): se actualiza desde Ajustes, Esta PC")
+            self.app.toast(f"Hay una versión nueva de KaraokeH ({self.new['version']}): se actualiza desde Ajustes, {'Esta Mac' if sys.platform == 'darwin' else 'Esta PC'}")
 
     @Slot()
     def press(self) -> None:

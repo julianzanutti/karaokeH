@@ -36,6 +36,10 @@
 #define API extern "C" __attribute__((visibility("default")))
 #endif
 
+#ifndef _WIN32
+#define _fseeki64 fseeko  // off_t es de 64 bits en Mac y Linux
+#endif
+
 static const double PI = 3.14159265358979323846;
 static const int FILE_RATE = 44100;  // así se guardan todas las pistas
 using std::atomic;

@@ -17,7 +17,7 @@ Item {
     readonly property bool live: st.status === "playing" || st.status === "paused"
     readonly property bool lanesOn: pr.show_pitch && st.laneList.length > 0 && st.bars.segs.length > 0
     readonly property color hl: pr.highlight !== "player" ? pr.highlight : players.length === 1 ? players[0].color : Theme.accent
-    readonly property string face: ({ display: Theme.display, classic: "Segoe UI", rounded: "Trebuchet MS", serif: "Georgia" })[pr.lyrics_font] || Theme.display
+    readonly property string face: ({ display: Theme.display, classic: Theme.win ? "Segoe UI" : "Helvetica Neue", rounded: "Trebuchet MS", serif: "Georgia" })[pr.lyrics_font] || Theme.display
     property bool navigable: false
     property int count: -1
     property bool mixing: false

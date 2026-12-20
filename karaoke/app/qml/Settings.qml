@@ -45,7 +45,7 @@ Page {
             { k: "mic_delay", t: "Demora de los micrófonos", min: 0, max: 0.5, s: 0.01, f: p.ms, i: "Si cantás justo y la estela de tu voz aparece tarde, subilo de a poco." },
             { k: "phone_delay", t: "Demora de los celulares", min: 0, max: 0.6, s: 0.01, f: p.ms, i: "Lo mismo para los celulares: depende del wifi de tu casa." } ]],
         ["Sonido", [
-            { k: "_out", t: "Por dónde suena", i: "La música y las voces. «La de Windows» sigue a la salida predeterminada si cambia." },
+            { k: "_out", t: "Por dónde suena", i: "La música y las voces. «La de " + (Theme.win ? "Windows" : "la Mac") + "» sigue a la salida predeterminada si cambia." },
             { k: "tv_delay", t: "Demora de la tele", min: 0, max: 0.5, s: 0.01, f: p.ms, i: "Algunas teles y barras de sonido atrasan el sonido. Si la letra va adelantada en todos los temas, subilo." },
             { k: "guide_default", t: "Voz guía", min: 0, max: 1, i: "Cuánto se escucha la voz original de fondo. Un poquito ayuda a no perderse." },
             { k: "previews", t: "Escuchar un pedacito al elegir", i: "Al pararte sobre un tema suena el estribillo." },

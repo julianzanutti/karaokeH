@@ -6,6 +6,7 @@ import json
 import logging
 import random
 import re
+import sys
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable
@@ -808,7 +809,7 @@ class App(QObject):
                 if x["status"] != "ready" or not x.get("done", 1)]
 
     def _outputs(self) -> list[dict]:
-        return [{"v": "", "t": "La de Windows"}] + [{"v": d["id"], "t": d["name"]} for d in self.mics.outs]
+        return [{"v": "", "t": "La de la Mac" if sys.platform == "darwin" else "La de Windows"}] + [{"v": d["id"], "t": d["name"]} for d in self.mics.outs]
 
     def _room_view(self) -> dict:
         r = self.room_state

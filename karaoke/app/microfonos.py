@@ -6,6 +6,7 @@ personas), "phone:<m1>" (un celular) o "none" (sin micrófono).
 """
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
@@ -101,8 +102,9 @@ class Mics(QObject):
         if v >= 0:
             self.voices[key] = v
         else:
-            self.error = "No se pudo abrir el micrófono. Fijate que esté conectado y que Windows deje usarlo " \
-                         "(Configuración → Privacidad → Micrófono)."
+            where = ("la Mac deje usarlo (Ajustes del Sistema → Privacidad y seguridad → Micrófono → KaraokeH)"
+                     if sys.platform == "darwin" else "Windows deje usarlo (Configuración → Privacidad → Micrófono)")
+            self.error = f"No se pudo abrir el micrófono. Fijate que esté conectado y que {where}."
 
     def _close(self, key: str) -> None:
         v = self.voices.pop(key, None)

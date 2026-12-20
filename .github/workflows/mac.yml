@@ -64,10 +64,24 @@ jobs:
           kill $PID; sleep 3
           ! pgrep -f "karaoke --port" || { echo "el cerebro quedó vivo"; exit 1; }
 
+      - name: Capturas de pantalla
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p karaoke/app/qml/fonts
+          cp instalador/salida/KaraokeH.app/Contents/Resources/app/karaoke/app/qml/fonts/* karaoke/app/qml/fonts/
+          instalador/salida/KaraokeH.app/Contents/Resources/app/runtime/bin/python3 medicion/banco.py /tmp/capturas medicion/guion_capturas.py 2>&1 | grep -v "^INFO" | tail -40
+          ls /tmp/capturas
+
       - uses: actions/upload-artifact@v4
         with:
           name: KaraokeH-Mac
           path: instalador/salida/KaraokeH-Mac.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: /tmp/capturas
 
       - name: Sumarlo a la versión publicada
         if: github.event.release.tag_name || inputs.version

@@ -40,7 +40,7 @@ Page {
         Row { spacing: Theme.px(14)
             Btn { text: "YouTube"; on: p.tab === "yt"; onActivated: p.tab = "yt" }
             Btn { text: "Varios a la vez"; on: p.tab === "many"; onActivated: p.tab = "many" }
-            Btn { text: "Archivos de la PC"; icon: 0xE8B7; onActivated: files.open() } }
+            Btn { text: Theme.win ? "Archivos de la PC" : "Archivos de la Mac"; icon: 0xE8B7; onActivated: files.open() } }
         Row { visible: p.tab === "yt"; spacing: Theme.px(16)
             Field { id: q; preferred: true; width: Theme.px(1020); icon: 0xE721; hint: "Artista y tema, o pegá un link de YouTube (video o lista)"; onAccepted: p.search() }
             Btn { text: "Buscar"; primary: true; height: Theme.px(68); onActivated: p.search() } }

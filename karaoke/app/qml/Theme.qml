@@ -17,9 +17,21 @@ QtObject {
     readonly property color cyan: "#3dd6ff"
     readonly property color green: "#5dff9b"
     readonly property color bad: "#ff6b6b"
-    readonly property string display: "Bahnschrift"
-    readonly property string body: "Segoe UI Variable Text"
-    readonly property string icons: "Segoe MDL2 Assets"
+    // Windows trae estas letras; en la Mac van las suyas y los íconos de Material (fonts/, los pone el armado de Mac)
+    readonly property bool win: Qt.platform.os === "windows"
+    readonly property string display: win ? "Bahnschrift" : "Avenir Next Condensed"
+    readonly property string body: win ? "Segoe UI Variable Text" : "Helvetica Neue"
+    readonly property string mono: win ? "Consolas" : "Menlo"
+    property FontLoader material: FontLoader { source: Theme.win ? "" : "fonts/MaterialIcons-Regular.ttf" }
+    readonly property string icons: win ? "Segoe MDL2 Assets" : material.name
+    // código de Segoe MDL2 -> el mismo dibujo en Material Icons
+    readonly property var glyphs: ({
+        0xE768: 0xE037, 0xE769: 0xE034, 0xE735: 0xE838, 0xE734: 0xE83A, 0xE72C: 0xE5D5, 0xE710: 0xE145,
+        0xE711: 0xE5CD, 0xE712: 0xE5D3, 0xE70F: 0xE3C9, 0xE70D: 0xE5CF, 0xE70E: 0xE5CE, 0xE71B: 0xE157,
+        0xE720: 0xE029, 0xE721: 0xE8B6, 0xE739: 0xE835, 0xE73E: 0xE5CA, 0xE74D: 0xE872, 0xE74E: 0xE161,
+        0xE767: 0xE050, 0xE76B: 0xE5CB, 0xE76C: 0xE5CC, 0xE893: 0xE153, 0xE8A5: 0xE873, 0xE8B1: 0xE043,
+        0xE8B7: 0xE2C7, 0xE8D6: 0xE405, 0xE8EA: 0xE32C, 0xE8EC: 0xE892, 0xE8EE: 0xE040, 0xE916: 0xE425 })
+    function glyph(code) { return win ? code : (glyphs[code] || code) }
     function px(n) { return Math.round(n * u) }
     readonly property int fast: calm ? 0 : 140
     readonly property int mid: calm ? 0 : 260

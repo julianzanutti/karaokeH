@@ -154,22 +154,22 @@ Item {
                 width: sl.width
                 height: modelData.kind === "section" ? Theme.px(62) : modelData.kind === "blank" ? Theme.px(18) : modelData.kind === "sung" ? Theme.px(84) : Theme.px(46)
                 opacity: index < sl.at ? 0.45 : 1
-                TextMetrics { id: mono; font.family: "Consolas"; font.pixelSize: Theme.px(30); text: "M" }
+                TextMetrics { id: mono; font.family: Theme.mono; font.pixelSize: Theme.px(30); text: "M" }
                 Rectangle { visible: row.on; anchors { fill: parent; leftMargin: -Theme.px(14); rightMargin: -Theme.px(14) } radius: Theme.px(12); color: "#26ffffff" }
                 T { visible: row.modelData.kind === "section"; anchors.bottom: parent.bottom; text: row.modelData.text; title: true; size: 30; color: Theme.accent }
                 Repeater { // los acordes, en la columna donde caen
                     model: row.modelData.kind === "sung" || row.modelData.kind === "chords" || row.modelData.kind === "mixed" ? row.modelData.chords : []
-                    Text { required property var modelData; x: modelData.col * row.cw; y: 0; text: modelData.n; color: pv.hot; font { family: "Consolas"; pixelSize: Theme.px(30); bold: true } }
+                    Text { required property var modelData; x: modelData.col * row.cw; y: 0; text: modelData.n; color: pv.hot; font { family: Theme.mono; pixelSize: Theme.px(30); bold: true } }
                 }
                 Text {
                     visible: row.modelData.kind === "sung" || row.modelData.kind === "lyric"
                     y: row.modelData.kind === "sung" ? Theme.px(40) : Theme.px(4)
-                    text: row.modelData.text; color: row.on ? "white" : "#e6ffffff"; font { family: "Consolas"; pixelSize: Theme.px(30) }
+                    text: row.modelData.text; color: row.on ? "white" : "#e6ffffff"; font { family: Theme.mono; pixelSize: Theme.px(30) }
                 }
                 Text { // renglón con acordes sueltos (intro, solo): se muestra tal cual menos los acordes
                     visible: row.modelData.kind === "chords" || row.modelData.kind === "mixed"
                     text: row.modelData.bare
-                    color: Theme.soft; font { family: "Consolas"; pixelSize: Theme.px(30) }
+                    color: Theme.soft; font { family: Theme.mono; pixelSize: Theme.px(30) }
                 }
             }
         }

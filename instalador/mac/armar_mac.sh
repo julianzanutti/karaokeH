@@ -29,6 +29,10 @@ clang++ -std=c++17 -O2 -shared -fPIC -arch arm64 -mmacosx-version-min=12.0 -fvis
 echo "== Código"
 rsync -a --exclude __pycache__ --exclude '*.pyc' --exclude '*.dll' --exclude '*.exe' "$ROOT/karaoke" "$ROOT/web" "$APPDIR/"
 cp "$WORK/libkmotor.dylib" "$APPDIR/karaoke/app/bin/libkmotor.dylib"
+# los íconos de Windows (Segoe MDL2) no existen en la Mac: van los de Material, de Google (licencia Apache 2.0)
+mkdir -p "$APPDIR/karaoke/app/qml/fonts"
+curl -fsSL -o "$APPDIR/karaoke/app/qml/fonts/MaterialIcons-Regular.ttf" \
+  https://raw.githubusercontent.com/google/material-design-icons/master/font/MaterialIcons-Regular.ttf
 cp "$ROOT/LICENSE" "$APPDIR/"
 cp "$UV" "$APPDIR/uv"
 echo "Los temas y los modelos van a ~/Library/Application Support/KaraokeH" > "$APPDIR/instalado"

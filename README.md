@@ -1,6 +1,6 @@
 # KaraokeH
 
-Karaoke y **herramienta para ensayar covers**, como aplicación de Windows, con IA que corre **en tu PC**.
+Karaoke y **herramienta para ensayar covers**, como aplicación de Windows (y Mac, en prueba), con IA que corre **en tu PC**.
 
 - **Para cantantes**: sacale la voz a cualquier tema, o dejá solo la batería, o la batería y el bajo.
 - **Para guitarra, piano, bajo y batería**: los acordes en pantalla sincronizados con el tema (con su forma en la
@@ -47,6 +47,17 @@ Al preparar un tema se elige arriba a la derecha (o con LB / RB): **Voz, Guitarr
   Lo que baja de YouTube se renueva solo.
 - Si algo queda mal: **Reparar KaraokeH**, en el menú Inicio.
 - Los temas y modelos quedan en `%LOCALAPPDATA%\KaraokeH`.
+
+### Mac (en prueba)
+
+**[Bajar KaraokeH-Mac.dmg](../../releases/latest/download/KaraokeH-Mac.dmg)**, abrirlo y arrastrar KaraokeH a
+Aplicaciones. Mac con chip de Apple (M1 o más nuevo) y macOS 12 o posterior; la IA usa la placa de la Mac.
+
+- No está firmada por Apple: la primera vez, **Ajustes del Sistema → Privacidad y seguridad → Abrir igual** (en macOS 14 o
+  anterior alcanza con clic derecho → Abrir).
+- Todo viene adentro; el primer tema baja los modelos de IA (unos 2 GB). Los temas quedan en
+  `~/Library/Application Support/KaraokeH`.
+- Para actualizar, la app abre el disco de la versión nueva: se arrastra otra vez a Aplicaciones.
 
 ### Desde el código
 

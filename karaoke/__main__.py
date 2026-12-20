@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
+import threading
+import time
 
 import uvicorn
 
@@ -62,6 +65,25 @@ def only_one(data_dir) -> bool:
     return True
 
 
+def die_with_parent() -> None:
+    """Fuera de Windows (que lo hace solo, ver app/enlace.py) el cerebro se cierra si la pantalla se cierra como sea."""
+    parent = int(os.environ.get("KARAOKE_PARENT") or 0)
+    if sys.platform == "win32" or not parent:
+        return
+
+    def watch() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                os.kill(parent, 0)
+            except ProcessLookupError:
+                os._exit(0)
+            except PermissionError:
+                pass
+
+    threading.Thread(target=watch, daemon=True, name="padre").start()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="karaoke", description="KaraokeH: karaoke casero")
     ap.add_argument("--port", type=int, default=settings.port)
@@ -71,6 +93,7 @@ def main() -> None:
     settings.port, settings.host, settings.mic_port = a.port, a.host, a.mic_port
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+    die_with_parent()
     if not only_one(settings.data_dir):
         log.error("Ya hay otro cerebro de KaraokeH trabajando con %s: este no arranca", settings.data_dir)
         sys.exit(4)

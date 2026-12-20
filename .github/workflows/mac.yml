@@ -1,0 +1,76 @@
+# Arma KaraokeH para Mac con chip de Apple, lo prueba y, si es una versión publicada, le suma KaraokeH-Mac.dmg.
+name: Mac
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión publicada a la que sumarle el .dmg (vacío = solo armar y probar)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14   # Apple Silicon (arm64)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Armar
+        run: bash instalador/mac/armar_mac.sh
+
+      - name: ffmpeg trae lo que hace falta
+        run: |
+          PY=instalador/salida/KaraokeH.app/Contents/Resources/app/runtime/bin/python3
+          FF=$($PY -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+          $FF -hide_banner -version | head -1
+          $FF -hide_banner -filters | grep -E " rubberband " || echo "::warning::el ffmpeg de imageio no tiene rubberband (tono y velocidad)"
+
+      - name: Pruebas
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          RT=$PWD/instalador/salida/KaraokeH.app/Contents/Resources/app/runtime
+          cp instalador/armado-mac/libkmotor.dylib karaoke/app/bin/
+          uv pip install --python "$RT/bin/python3" --break-system-packages pytest
+          "$RT/bin/python3" -m pytest -q tests -p no:cacheprovider
+
+      - name: Abrir la app de verdad
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          APP=instalador/salida/KaraokeH.app/Contents/MacOS/KaraokeH
+          mkdir -p /tmp/kh
+          "$APP" --data-dir /tmp/kh --windowed > /tmp/kh-app.txt 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8765/api/info > /tmp/info.json && break
+            kill -0 $PID 2>/dev/null || break
+            sleep 2
+          done
+          echo "--- /api/info"; cat /tmp/info.json || true
+          echo; echo "--- pantalla.log"; cat /tmp/kh/logs/pantalla.log || true
+          echo "--- cerebro.log"; tail -40 /tmp/kh/logs/cerebro.log || true
+          kill -0 $PID   # sigue abierta
+          test -s /tmp/info.json
+          kill $PID; sleep 3
+          ! pgrep -f "karaoke --port" || { echo "el cerebro quedó vivo"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KaraokeH-Mac
+          path: instalador/salida/KaraokeH-Mac.dmg
+
+      - name: Sumarlo a la versión publicada
+        if: github.event.release.tag_name || inputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name || format('v{0}', inputs.version) }}" instalador/salida/KaraokeH-Mac.dmg --clobber

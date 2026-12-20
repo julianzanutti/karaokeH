@@ -6,6 +6,8 @@ Los micrófonos, la salida de sonido y los jugadores de cada modo los recuerda l
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -104,6 +106,19 @@ RANGES: dict[str, tuple[float, float]] = {
 APPLIED_TO_SETTINGS = ("separation", "max_height", "whisper_model")
 
 
+def mac_defaults() -> dict[str, Any]:
+    """La primera vez en una Mac: Whisper corre en el procesador (no hay versión para la placa de Apple), así que va el
+    rápido; con poca memoria (8 GB) la separación también va la rápida."""
+    out: dict[str, Any] = {"whisper_model": "large-v3-turbo"}
+    try:
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError, AttributeError):
+        ram = 8
+    if ram < 15:
+        out["separation"] = "rapida"
+    return out
+
+
 class Prefs:
     def __init__(self, settings: Settings):
         self.s = settings
@@ -116,6 +131,8 @@ class Prefs:
                 self.values.update(self._clean(saved, strict=False))
             except (OSError, ValueError):
                 pass
+        elif sys.platform == "darwin":
+            self.values.update(mac_defaults())
         self._apply()
 
     def __getitem__(self, key: str) -> Any:

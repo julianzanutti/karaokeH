@@ -105,6 +105,14 @@ def _cuda_broken(e: BaseException) -> bool:
         return False
     return type(e).__name__ == "AcceleratorError" or "CUDA error" in str(e)
 
+
+def _mps_failed(e: BaseException) -> bool:
+    """En la Mac: la placa de Apple no sabe hacer alguna cuenta de un modelo (PyTorch todavía no la tiene para MPS)."""
+    if sys.platform != "darwin":
+        return False
+    text = f"{type(e).__name__} {e}".lower()
+    return "mps" in text or "metal" in text
+
 class _Draft:
     """Letra y notas provisorias de un tema que se está separando. Cada tramo nuevo de voz se escucha una sola vez."""
 
@@ -313,8 +321,16 @@ class Pipeline:
             self._save_tries()
             complete = self.is_complete(sid)
             broken = _cuda_broken(e)
+            if _mps_failed(e) and self.s.device != "cpu":
+                # se sigue con el procesador: más lento, pero sale (y no se vuelve a probar hasta abrir de nuevo)
+                from .ia import pesos
+
+                log.warning("La placa de la Mac no pudo con %s: se sigue con el procesador", job)
+                self.s.device = "cpu"
+                pesos.unload()
+                n = self._tries[str(sid)] = n - 1
             if n < TRIES:
-                wait = WAIT[min(n, len(WAIT)) - 1]
+                wait = WAIT[max(1, min(n, len(WAIT))) - 1]
                 if not complete:
                     self._set(sid, status="queued", error="", progress=0.0, avail=0,
                               stage=f"Falló: se reintenta solo ({n + 1} de {TRIES})")

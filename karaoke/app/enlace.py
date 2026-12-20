@@ -84,7 +84,8 @@ class Brain:
             exe = exe.with_name("python.exe")
         env = {**os.environ, "KARAOKE_DATA_DIR": str(self.s.data_dir), "KARAOKE_MODELS_DIR": str(self.s.models_dir),
                "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
-               "OMP_NUM_THREADS": str(max(1, (os.cpu_count() or 4) - 1))}
+               "OMP_NUM_THREADS": str(max(1, (os.cpu_count() or 4) - 1)), "KARAOKE_PARENT": str(os.getpid()),
+               "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
         if new := ytdlp_path():  # lo que baja de YouTube se renueva solo
             env["PYTHONPATH"] = str(new)
         flags = 0x08000000 if sys.platform == "win32" else 0  # sin ventana

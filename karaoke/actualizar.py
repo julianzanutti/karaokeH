@@ -10,6 +10,7 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -20,6 +21,9 @@ from .config import ROOT, home
 log = logging.getLogger("karaoke.actualizar")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 API = "https://api.github.com/repos/{}/releases/latest"
+# lo que se baja para actualizar: el instalador en Windows, el disco con la app en la Mac
+KIND = ".dmg" if sys.platform == "darwin" else ".exe"
+UV = ROOT / ("uv.exe" if sys.platform == "win32" else "uv")
 
 
 def installed() -> bool:
@@ -43,7 +47,7 @@ def latest() -> dict[str, Any] | None:
     r.raise_for_status()
     d = r.json()
     version = str(d.get("tag_name") or "").lstrip("v")
-    asset = next((a for a in d.get("assets") or [] if str(a.get("name", "")).lower().endswith(".exe")), None)
+    asset = next((a for a in d.get("assets") or [] if str(a.get("name", "")).lower().endswith(KIND)), None)
     if not asset or number(version) <= number(__version__):
         return None
     digest = str(asset.get("digest") or "")
@@ -73,13 +77,17 @@ def download(new: dict[str, Any], say: Callable[[float], None]) -> Path:
     if h.hexdigest() != new["sha256"].lower():
         tmp.unlink()
         raise RuntimeError("La descarga llegó dañada")
-    out = folder / f"KaraokeH-{new['version']}.exe"
+    out = folder / f"KaraokeH-{new['version']}{KIND}"
     tmp.replace(out)
     return out
 
 
 def launch(setup: Path) -> None:
-    """Corre el instalador encima de esta versión: espera a que la app se cierre, copia lo nuevo y la vuelve a abrir."""
+    """Corre el instalador encima de esta versión: espera a que la app se cierre, copia lo nuevo y la vuelve a abrir.
+    En la Mac abre el disco con la versión nueva: se arrastra a Aplicaciones (reemplaza la anterior)."""
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(setup)])
+        return
     subprocess.Popen([str(setup), "/SILENT", "/NORESTART", f"/DIR={ROOT}"], cwd=str(setup.parent), close_fds=True)
 
 
@@ -92,7 +100,7 @@ def _bundled() -> str:
     """El yt-dlp que vino con la app."""
     from importlib.metadata import distributions
 
-    site = ROOT / "runtime/Lib/site-packages"
+    site = next((ROOT / "runtime/lib").glob("python3*/site-packages"), ROOT / "runtime/Lib/site-packages")
     return next((d.version for d in distributions(name="yt-dlp", path=[str(site)])), "0")
 
 
@@ -129,7 +137,7 @@ def renew_ytdlp() -> str:
     tmp = base / "nuevo"
     shutil.rmtree(tmp, ignore_errors=True)
     e = {**env(), "UV_CACHE_DIR": str(base / "descargas")}
-    p = subprocess.run([str(ROOT / "uv.exe"), "pip", "install", "--python", str(PY), "--target", str(tmp),
+    p = subprocess.run([str(UV), "pip", "install", "--python", str(PY), "--target", str(tmp),
                         f"yt-dlp[default]=={v}"], env=e, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", creationflags=NO_WINDOW)
     shutil.rmtree(base / "descargas", ignore_errors=True)

@@ -36,6 +36,12 @@ def main() -> int:
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)  # que la PC no se duerma en plena noche
         if already_open():
             return 0
+    elif sys.platform == "darwin":
+        import subprocess
+
+        # que la Mac no se duerma ni apague la pantalla mientras KaraokeH esté abierto
+        subprocess.Popen(["caffeinate", "-dimsu", "-w", str(os.getpid())], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     if a.software:
         os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_MEDIA_BACKEND", "ffmpeg")

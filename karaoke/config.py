@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -14,6 +15,8 @@ def home() -> Path:
     """Dónde van los temas y los modelos. Instalado en Archivos de programa (archivo "instalado" al lado) no se puede
     escribir ahí: van a la carpeta del usuario."""
     if (ROOT / "instalado").exists():
+        if sys.platform == "darwin":  # la app va en Aplicaciones, que no se toca: lo del usuario va a su Biblioteca
+            return Path.home() / "Library/Application Support/KaraokeH"
         base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share"
         return Path(base) / "KaraokeH"
     return ROOT
@@ -34,7 +37,7 @@ class Settings:
     backing_model: str = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
     whisper_model: str = "large-v3"  # reconoce mejor el canto que turbo (medido)
     max_height: int = 1080
-    device: str = "auto"  # auto | cuda | cpu
+    device: str = "auto"  # auto | cuda | mps (Mac) | cpu
     vram_reserve_gb: float = 4.0  # memoria de la placa que siempre queda libre (otros programas, por las dudas)
 
     @property

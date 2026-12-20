@@ -19,7 +19,7 @@ BANDS = 24
 
 
 def _lib() -> C.CDLL:
-    name = "kmotor.dll" if sys.platform == "win32" else "libkmotor.so"
+    name = {"win32": "kmotor.dll", "darwin": "libkmotor.dylib"}.get(sys.platform, "libkmotor.so")
     lib = C.CDLL(str(Path(__file__).parent / "bin" / name))
     f, d, i, s = C.c_float, C.c_double, C.c_int, C.c_char_p
     pi, pf, ps = C.POINTER(i), C.POINTER(f), C.POINTER(s)

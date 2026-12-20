@@ -26,5 +26,6 @@ __pycache__/
 backup-*/
 motor/obj/
 instalador/armado/
+instalador/armado-mac/
 instalador/salida/
 instalador/python/

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>KaraokeH</string>
+	<key>CFBundleDisplayName</key><string>KaraokeH</string>
+	<key>CFBundleIdentifier</key><string>io.github.julianzanutti.karaokeh</string>
+	<key>CFBundleExecutable</key><string>KaraokeH</string>
+	<key>CFBundleIconFile</key><string>KaraokeH</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key><string>es</string>
+	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
+	<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>KaraokeH escucha el micrófono para que tu voz suene en los parlantes y para el puntaje.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>KaraokeH usa la red de tu casa para que los celulares sirvan de micrófono y de control remoto.</string>
+	<key>NSBonjourServices</key><array/>
+</dict>
+</plist>

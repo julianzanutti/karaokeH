@@ -37,7 +37,13 @@ _lock = threading.RLock()
 def device(pref: str = "auto") -> str:
     import torch
 
-    return "cuda" if pref != "cpu" and torch.cuda.is_available() else "cpu"
+    if pref == "cpu":
+        return "cpu"
+    if torch.cuda.is_available():
+        return "cuda"
+    if sys.platform == "darwin" and torch.backends.mps.is_available():  # Mac con chip de Apple
+        return "mps"
+    return "cpu"
 
 
 def ready(models_dir: Path, name: str) -> bool:
@@ -215,6 +221,8 @@ def unload(*names: str) -> None:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif sys.platform == "darwin" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
 
 def free_space_ok(models_dir: Path, gb: float = 3) -> bool:

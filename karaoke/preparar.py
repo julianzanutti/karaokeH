@@ -21,7 +21,7 @@ from typing import Callable
 from .config import ROOT, home, settings
 
 RUNTIME = ROOT / "runtime"
-PY = RUNTIME / "python.exe"
+PY = RUNTIME / ("python.exe" if sys.platform == "win32" else "bin/python3")
 LOCK = ROOT / "requisitos.lock"
 DONE = RUNTIME / "listo.lock"  # copia de LOCK al terminar: KaraokeH.exe los compara para saber si falta preparar
 PC = RUNTIME / "pc.json"

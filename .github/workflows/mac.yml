@@ -22,6 +22,11 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
 
+      # rehacer el .dmg de una versión ya publicada: el código es el suyo, las pruebas son las de ahora
+      - name: Pruebas al día
+        if: ${{ inputs.version }}
+        run: git fetch --depth 1 origin main && git checkout FETCH_HEAD -- tests
+
       - uses: astral-sh/setup-uv@v6
 
       - name: Armar

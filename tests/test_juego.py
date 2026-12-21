@@ -123,12 +123,13 @@ console.log(JSON.stringify({{reg:G.autoParts(L,'register',P),st:G.autoParts(L,'s
 
 def test_pad_actions_with_a_virtual_controller():
     pytest.importorskip("sdl2")
-    from PySide6.QtCore import QCoreApplication, Qt
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
 
     from karaoke.app.mandos import Pads, family
 
     assert family(4, "PS4 Controller") == "ps" and family(2, "Xbox One") == "xbox"
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = QGuiApplication.instance() or QGuiApplication([])  # con letras: la comparte la prueba del PDF
     pads, got, kinds = Pads(), [], []
     pads.action.connect(got.append, Qt.DirectConnection)
     pads.changed.connect(lambda f, n: kinds.append((f, n)), Qt.DirectConnection)

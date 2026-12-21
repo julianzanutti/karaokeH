@@ -34,6 +34,7 @@ def whisper_loaded() -> bool:
 # ---------- Whisper ----------
 def load_whisper(name: str, device: str = "auto"):
     global _model, _model_name
+    want = (name, device == "cpu")
     if device != "cpu" and not whisper_loaded():
         from .gpu import NoRoom, gpu
 
@@ -42,10 +43,10 @@ def load_whisper(name: str, device: str = "auto"):
         except NoRoom:
             device = "cpu"  # la placa no tiene lugar sin tocar el margen: con el procesador (más lento, pero no frena)
     with _model_lock:
-        if _model is not None and _model_name != name:
+        if _model is not None and _model_name != want:
             _model = None  # cambió en Ajustes: se carga el nuevo
         if _model is None:
-            _model_name = name
+            _model_name = want
             from .config import cuda_available, prepare_cuda_dlls
 
             prepare_cuda_dlls()

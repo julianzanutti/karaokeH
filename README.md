@@ -82,7 +82,10 @@ acorde viene y cuántos tiempos faltan para el cambio. Al preparar un tema se el
   También **pregunta y respuesta** (una vuelta suena, la otra la tocás solo con el metrónomo) y partes guardadas con nombre.
 - **Corregir lo que salió mal**: un acorde o todos los iguales, el compás (de 2 a 7), dónde cae el 1 y el pulso. Queda
   guardado en el tema.
-- **Para llevar**: el cifrado en PDF, en tu tono, y la mezcla que armaste (sin tu instrumento, más lenta…) en MP3.
+- **Para llevar**: el cifrado en PDF, en tu tono, y la mezcla que armaste (sin tu instrumento, más lenta…) en MP3,
+  WAV, FLAC, M4A u OGG, en la carpeta que elijas.
+- **Avanzado**: qué modelo de IA separa la voz, los coros y los instrumentos, cuál escucha la letra, y separar de nuevo un
+  tema con otro modelo.
 - **Notas del ensayo** por tema («en el puente baja», «cejilla 3»), a la vista mientras tocás.
 - Cifrado americano (C D E) o latino (Do Re Mi), diagramas para zurdos: en Ajustes → Músicos.
 

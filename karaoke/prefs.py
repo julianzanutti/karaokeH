@@ -80,6 +80,16 @@ DEFAULTS: dict[str, Any] = {
     "lite_mode": False,
     "unload_idle": True,
     "process_while_singing": True,
+    # archivos que guarda el usuario
+    "out_dir": "",  # vacío = Música
+    "mix_format": "mp3",
+    # avanzado: qué modelo de IA hace cada cosa
+    "ai_voice": "voz",
+    "ai_backing": "coros",
+    "ai_band": "banda",
+    "ai_passes": "2",
+    "ai_device": "auto",
+    "ai_reserve": "auto",
 }
 
 CHOICES: dict[str, set] = {
@@ -92,7 +102,14 @@ CHOICES: dict[str, set] = {
     "autotune": {"off", "soft", "hard"},
     "separation": {"alta", "rapida"},
     "max_height": {480, 720, 1080},
-    "whisper_model": {"large-v3", "large-v3-turbo"},
+    "whisper_model": {"large-v3", "large-v3-turbo", "medium", "small"},
+    "mix_format": {"mp3", "mp3_320", "wav", "flac", "m4a", "ogg"},
+    "ai_voice": {"voz", "voz_limpia", "voz_llena", "voz_agil"},
+    "ai_backing": {"coros", "coros_gabox"},
+    "ai_band": {"banda", "banda_ft"},
+    "ai_passes": {"2", "4"},
+    "ai_device": {"auto", "cpu"},
+    "ai_reserve": {"auto", "1", "2", "4", "6"},
     "instrument": {"voz", "guitarra", "piano", "bajo", "bateria"},
     "chord_names": {"american", "latin"},
     "count_bars": {"1", "2"},
@@ -112,7 +129,7 @@ RANGES: dict[str, tuple[float, float]] = {
     "noise_gate": (0.0, 1.0),
     "metronome_volume": (0.0, 1.0),
 }
-APPLIED_TO_SETTINGS = ("separation", "max_height", "whisper_model")
+APPLIED_TO_SETTINGS = ("separation", "max_height", "whisper_model", "ai_voice", "ai_backing", "ai_band")
 
 
 def mac_defaults() -> dict[str, Any]:
@@ -134,6 +151,7 @@ class Prefs:
         self.path: Path = settings.data_dir / "settings.json"
         self._lock = threading.Lock()
         self.values: dict[str, Any] = dict(DEFAULTS)
+        self._device = (settings.device, "auto")  # el de config.json y lo último aplicado
         if self.path.exists():
             try:
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
@@ -174,6 +192,8 @@ class Prefs:
             if k in RANGES:
                 lo, hi = RANGES[k]
                 v = max(lo, min(hi, v))
+            if k == "out_dir" and strict and v and not (Path(v).is_absolute() and Path(v).is_dir()):
+                raise ValueError("Esa carpeta no existe")
             if k == "highlight" and v != "player" and not (v.startswith("#") and len(v) in (4, 7)):
                 if strict:
                     raise ValueError("El color tiene que ser 'player' o #rrggbb")
@@ -198,3 +218,8 @@ class Prefs:
     def _apply(self) -> None:
         for k in APPLIED_TO_SETTINGS:
             setattr(self.s, k, self.values[k])
+        self.s.ai_passes = int(self.values["ai_passes"])
+        want = self.values["ai_device"]
+        if want != self._device[1]:  # solo si cambió: en la Mac puede haber pasado sola al procesador
+            self._device = (self._device[0], want)
+            self.s.device = "cpu" if want == "cpu" else self._device[0]

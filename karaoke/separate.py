@@ -28,9 +28,11 @@ Say = Callable[[float, str], None]
 
 
 def load(settings: Settings, name: str, say: Say | None = None):
-    label = pesos.MODELS[name]["label"]
+    variant = {"voz": settings.ai_voice, "coros": settings.ai_backing, "banda": settings.ai_band}.get(name, name)
+    label = pesos.MODELS[variant]["label"]
     return pesos.load(settings.models_dir, name, pesos.device(settings.device),
-                      (lambda p: say(p * 0.02, f"Bajando el {label} (solo la primera vez): {p:.0%}")) if say else None)
+                      (lambda p: say(p * 0.02, f"Bajando el {label} (solo la primera vez): {p:.0%}")) if say else None,
+                      variant)
 
 
 def voice_stream(settings: Settings, mix: np.ndarray, live: Path,
@@ -48,7 +50,7 @@ def voice_stream(settings: Settings, mix: np.ndarray, live: Path,
     x = torch.from_numpy(mix).to(dev)
     if n < CHUNK:
         x = F.pad(x, (0, CHUNK - n))
-    total, step = x.shape[1], CHUNK // 2
+    total, step = x.shape[1], CHUNK // settings.ai_passes
     starts = list(range(0, total - CHUNK + 1, step))
     if starts[-1] != total - CHUNK:
         starts.append(total - CHUNK)
@@ -92,7 +94,8 @@ def split_band(settings: Settings, stems: Path, say: Say | None = None) -> None:
 
     inst = sonido.read(stems / "instrumental.flac")
     model = load(settings, "banda", say)
-    out = demucs.split(model, inst, batch=4, progress=(lambda p: say(p, "Separando batería, bajo y resto")) if say else None)
+    model.voice = False  # la voz se descarta: la versión de 4 redes se ahorra una
+    out = demucs.split(model, inst, shifts=settings.ai_passes, batch=4, progress=(lambda p: say(p, "Separando batería, bajo y resto")) if say else None)
     # La "voz" que Demucs encuentra en el instrumental son restos que se le escaparon al primer modelo: se descarta
     # para que el karaoke quede más limpio.
     for name in ("drums", "bass", "other"):
@@ -105,7 +108,8 @@ def split_fast(settings: Settings, mix: np.ndarray, stems: Path, say: Say | None
     from .ia import demucs
 
     model = load(settings, "banda", say)
-    out = demucs.split(model, mix, batch=4, progress=(lambda p: say(p, "Separando pistas (rápido)")) if say else None)
+    model.voice = True
+    out = demucs.split(model, mix, shifts=settings.ai_passes, batch=4, progress=(lambda p: say(p, "Separando pistas (rápido)")) if say else None)
     stems.mkdir(parents=True, exist_ok=True)
     for name in STEMS:
         sonido.write_flac(stems / f"{name}.flac", sonido.to_i16(out[name]))
@@ -118,7 +122,7 @@ def separate_backing(settings: Settings, stems: Path, say: Say | None = None) ->
 
     voice = sonido.read(stems / "vocals.flac")
     model = load(settings, "coros", say)
-    lead = roformer.extract(model, voice, batch=2,
+    lead = roformer.extract(model, voice, overlap=settings.ai_passes, batch=2,
                             progress=(lambda p: say(p, "Separando coros de la voz principal")) if say else None)
     sonido.write_flac(stems / "lead.flac", sonido.to_i16(lead))
     sonido.write_flac(stems / "backing.flac", sonido.to_i16(voice - lead))

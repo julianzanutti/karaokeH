@@ -16,6 +16,20 @@ def build(kwargs: dict):
     return HTDemucs(**kwargs)
 
 
+class Four(torch.nn.Module):
+    """htdemucs_ft: cuatro redes, cada una afinada para una pista. De cada una se usa solo la suya."""
+
+    def __init__(self, nets: list):
+        super().__init__()
+        self.nets = torch.nn.ModuleList(nets)
+        self.samplerate, self.segment = nets[0].samplerate, nets[0].segment
+        self.voice = True
+
+    def forward(self, x):
+        out = [net(x)[:, i] if i < 3 or self.voice else None for i, net in enumerate(self.nets)]
+        return torch.stack([torch.zeros_like(out[0]) if y is None else y for y in out], 1)
+
+
 @torch.inference_mode()
 def split(model, mix: np.ndarray, shifts: int = 2, overlap: float = 0.25, batch: int = 2,
           progress: Callable[[float], None] | None = None) -> dict[str, np.ndarray]:

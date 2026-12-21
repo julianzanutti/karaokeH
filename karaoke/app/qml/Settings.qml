@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Dialogs
 
 Page {
     id: p
@@ -73,12 +74,26 @@ Page {
             { k: "backing_vocals", t: "Separar los coros", i: "Para sacar la voz principal y dejar los coros. Se hace de fondo, después de habilitar el tema." },
             { k: "_backing", t: "Coros de los temas que ya están", b: "Separar", i: "Lo mismo con todo lo que ya tenías, de a uno y de fondo." },
             { k: "max_height", t: "Calidad del video", o: [[480, "480p"], [720, "720p"], [1080, "1080p"]], i: "Más alta ocupa más disco." },
-            { k: "whisper_model", t: "Reconocimiento de la letra", o: [["large-v3", "Preciso"], ["large-v3-turbo", "Rápido"]], i: "Para temas sin letra en internet: la IA la escucha y la escribe." },
             { k: "process_while_singing", t: "Preparar temas mientras se canta", i: "Apagado, los retoques esperan a que termine el tema. Apagalo si se traba." },
             { k: "unload_idle", t: "Soltar la placa de video", i: "Cuando no hay nada que preparar, se libera para otros programas." },
             { k: "lite_mode", t: "Modo liviano", i: "Sin partículas ni brillos, para PCs justas." },
             { k: "animations", t: "Animaciones", o: [["full", "Completas"], ["reduced", "Mínimas"]], i: "«Mínimas» saca los movimientos de los menús." },
             { k: "bg_animated", t: "Fondo animado", i: "Las luces que se mueven detrás de los menús." } ]],
+        ["Archivos", [
+            { k: "_out_dir", t: "", b: "Cambiar", i: "Acá quedan las mezclas, las pistas para DAW o sampler y los cifrados en PDF, cada cosa en su carpeta. Lo que ya guardaste queda donde estaba." },
+            { k: "_out_open", t: "Ver lo guardado", b: "Abrir la carpeta", i: "Abre el explorador de archivos en esa carpeta." },
+            { k: "_out_reset", t: "Volver a guardar en Música", b: "Restablecer", i: "La carpeta de siempre." },
+            { k: "mix_format", t: "Formato de las mezclas", o: [["mp3", "MP3 (256 kbps)"], ["mp3_320", "MP3 (320 kbps)"], ["wav", "WAV (24 bits)"], ["flac", "FLAC"], ["m4a", "M4A (AAC)"], ["ogg", "OGG"]], i: "Con qué formato se guarda la mezcla (Pausa → Mezcla). MP3 anda en todos lados; WAV y FLAC no pierden calidad y ocupan más. Las pistas para DAW van siempre en WAV." } ]],
+        ["Avanzado", [
+            { k: "ai_voice", t: "Separar la voz", o: [["voz", "BS-RoFormer ★"], ["voz_limpia", "Kim bleedless"], ["voz_llena", "Revive v3e"], ["voz_agil", "Kim Mel-RoFormer"]], i: "Qué IA saca la voz.\n\n★ = la recomendada, la que probamos nosotros.\nBS-RoFormer: la de siempre.\nKim bleedless: busca dejar menos restos de instrumentos.\nRevive v3e: busca una voz más entera, aunque pase algo de la banda.\nKim Mel-RoFormer: red más chica.\n\nSe baja sola la primera vez (640 a 910 MB). Vale para los temas nuevos; para uno que ya está: opciones del tema → Separar de nuevo." },
+            { k: "ai_backing", t: "Separar los coros", o: [["coros", "Aufr33 y Viperx ★"], ["coros_gabox", "Gabox v2"]], i: "Qué IA parte la voz en principal y coros. Se usa si está prendido «Separar los coros» en Rendimiento. La Gabox se baja la primera vez (910 MB)." },
+            { k: "ai_band", t: "Separar los instrumentos", o: [["banda", "HTDemucs ★"], ["banda_ft", "HTDemucs afinado"]], i: "Qué IA parte la banda en batería, bajo y resto. La «afinada» usa una red para cada instrumento: tarda unas 3 veces más y suele separar un poco mejor. Pesa 340 MB." },
+            { k: "whisper_model", t: "Escuchar la letra", o: [["large-v3", "Whisper grande ★"], ["large-v3-turbo", "Whisper turbo"], ["medium", "Whisper mediano"], ["small", "Whisper chico"]], i: "Para temas sin letra en internet: la IA la escucha y la escribe. El grande es el que mejor entiende el canto; los demás son más rápidos y usan menos memoria." },
+            { k: "ai_passes", t: "Pasadas de la separación", o: [["2", "Normal"], ["4", "Doble"]], i: "«Doble» pasa cada pedazo el doble de veces y promedia: las uniones quedan más limpias y tarda el doble." },
+            { k: "ai_device", t: "Dónde corre la IA", o: [["auto", "La placa de video"], ["cpu", "Solo el procesador"]], i: "Con el procesador cada tema tarda muchísimo más. Sirve si la placa da problemas o la necesitás para otra cosa." },
+            { k: "ai_reserve", t: "Memoria de video que queda libre", o: [["auto", "Según la placa"], ["1", "1 GB"], ["2", "2 GB"], ["4", "4 GB"], ["6", "6 GB"]], i: "Lo que la IA no toca, para juegos y otros programas. Si un tema queda esperando la placa, probá con menos." },
+            { k: "_models", t: "Modelos bajados", b: "Ver", i: "Cuáles están en el disco, cuánto ocupan, y borrar los que no uses." },
+            { k: "_ai_reset", t: "Volver a lo recomendado", b: "Restablecer", i: "Solo estas opciones avanzadas." } ]],
         [Theme.win ? "Esta PC" : "Esta Mac", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_news", t: "Novedades (versión " + app.newsObj.version + ")", b: "Ver", i: "Qué cambió en cada versión. Aparecen solas la primera vez que abrís la app después de actualizar." }, { k: "_diag", t: "Datos para pedir ayuda", b: "Copiar", i: "Copia la versión, la placa de video, los ajustes y los últimos avisos, sin tu nombre ni tus carpetas. Pegalo en un mensaje si algo no anda. Puede traer nombres de temas." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
     ]
     function opened() { app.refreshDevices(); app.call("GET", "/api/storage", {}, r => { if (p) p.storage = r }) }
@@ -88,16 +103,22 @@ Page {
         if (k === "_chords") app.call("POST", "/api/chords/all", {}, r => { if (r) app.toast("Sacando los acordes de " + r.queued + " temas, de fondo") })
         else if (k === "_backing") app.call("POST", "/api/backing/all", {}, r => { if (r) app.toast(r.queued ? "Separando los coros de " + r.queued + " temas" : "Ya están todos") })
         else if (k === "_daw") app.call("POST", "/api/daw/all", { midi: !!p.pr.daw_midi, sampler: !!p.pr.daw_sampler }, r => { if (r) app.toast("Guardando las pistas de " + r.queued + " temas en " + r.folder) })
+        else if (k === "_out_dir") { outDlg.currentFolder = "file:///" + app.outDir.replace(/\\/g, "/").replace(/^\//, ""); outDlg.open() }
+        else if (k === "_out_open") app.openOut("")
+        else if (k === "_out_reset") app.setOutDir("")
+        else if (k === "_models") ui.dialog("Modelos")
+        else if (k === "_ai_reset") { const d = { ai_voice: "voz", ai_backing: "coros", ai_band: "banda", whisper_model: "large-v3", ai_passes: "2", ai_device: "auto", ai_reserve: "auto" }; for (const x in d) app.setPref(x, d[x]); app.toast("Listo: los modelos recomendados") }
         else if (k === "_diag") app.copyDiagnostics()
         else if (k === "_folder") app.openFolder("")
         else if (k === "_update") app.newsObj.press()
         else if (k === "_news") ui.dialog("Novedades")
         else if (k === "_reset") ui.ask("¿Ajustes de fábrica?", "Todos los ajustes vuelven a como venían.", "Restablecer", true, () => app.resetPrefs())
     }
+    FolderDialog { id: outDlg; title: "Dónde guardar mezclas, pistas y cifrados"; onAccepted: app.setOutDir(selectedFolder) }
     Column {
         id: side
         anchors { left: parent.left; leftMargin: Theme.px(64); top: parent.top; topMargin: Theme.px(10) }
-        width: Theme.px(360); spacing: Theme.px(10)
+        width: Theme.px(360); spacing: Theme.px(8)
         Repeater { model: p.groups; Focusable { id: g; required property var modelData; required property int index; preferred: index === p.tab; width: side.width; height: Theme.px(74); hoverFocus: false
             onEntered: p.tab = index
             onActivated: Nav.move("right")
@@ -124,7 +145,7 @@ Page {
                     readonly property bool hot: { for (let i = Nav.current; i; i = i.parent) if (i === row) return true; return false }
                     onHotChanged: if (hot) p.info = r.i
                     width: col.width; height: kind === "mics" ? mics.implicitHeight : kind === "pc" ? pc.implicitHeight + Theme.px(20) : Theme.px(76)
-                    T { visible: row.kind !== "mics" && row.kind !== "pc"; text: row.r.k === "_update" ? app.newsObj.text : row.r.t; size: 27; anchors.verticalCenter: parent.verticalCenter; width: parent.width - Theme.px(460); color: row.hot ? Theme.text : Theme.soft }
+                    T { visible: row.kind !== "mics" && row.kind !== "pc"; text: row.r.k === "_update" ? app.newsObj.text : row.r.k === "_out_dir" ? "Se guarda en: " + app.outDir : row.r.t; elide: row.r.k === "_out_dir" ? Text.ElideMiddle : Text.ElideRight; size: 27; anchors.verticalCenter: parent.verticalCenter; width: parent.width - Theme.px(460); color: row.hot ? Theme.text : Theme.soft }
                     Loader {
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                         sourceComponent: row.kind === "spin" ? spinC : row.kind === "slide" ? slideC : row.kind === "tog" ? togC : row.kind === "btn" ? btnC : null

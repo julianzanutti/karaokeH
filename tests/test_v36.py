@@ -330,3 +330,168 @@ def test_phone_mic_keeps_its_number(tmp_path):
             assert mics(tv, 0) == []
             for w in (old, new):
                 w.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("fmt,ext", [("mp3_320", "mp3"), ("wav", "wav"), ("flac", "flac"), ("m4a", "m4a"), ("ogg", "ogg")])
+def test_mix_formats(tmp_path, fmt, ext):
+    import subprocess
+
+    from karaoke import mezcla
+    from karaoke.config import ffmpeg_exe
+
+    d = tmp_path / "stems"
+    d.mkdir()
+    for n in ("vocals", "drums", "bass", "other"):
+        _tone(d / f"{n}.flac", 200, 1.0)
+    out = mezcla.export(d, tmp_path / "o", "A", "T", {}, 0, 1.0, fmt)
+    assert out.suffix == "." + ext and out.stat().st_size > 2000
+    r = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(out), "-f", "null", "-"], capture_output=True, text=True)
+    assert r.returncode == 0 and not r.stderr.strip()
+
+
+def _prefs(tmp_path):
+    from karaoke.config import Settings
+    from karaoke.prefs import Prefs
+
+    s = Settings(data_dir=tmp_path / "lib", models_dir=tmp_path / "m")
+    s.ensure_dirs()
+    return s, Prefs(s)
+
+
+def test_out_folder(tmp_path):
+    from karaoke.config import out_root
+
+    s, p = _prefs(tmp_path)
+    mine = tmp_path / "Mis cosas"
+    with pytest.raises(ValueError):
+        p.update({"out_dir": str(mine)})
+    mine.mkdir()
+    p.update({"out_dir": str(mine)})
+    assert out_root(p["out_dir"]) == mine and out_root("").exists()
+    mine.rmdir()  # disco desenchufado: el ajuste queda y se avisa en vez de guardar en otro lado
+    from karaoke.prefs import Prefs
+
+    assert Prefs(s)["out_dir"] == str(mine)
+    with pytest.raises(RuntimeError, match="No está la carpeta"):
+        out_root(str(mine))
+
+
+def test_ai_choices_apply(tmp_path):
+    from karaoke.gpu import Gpu
+    from karaoke.ia.pesos import MODELS
+    from karaoke.prefs import CHOICES
+
+    s, p = _prefs(tmp_path)
+    s.device = "auto"
+    p.update({"ai_voice": "voz_agil", "ai_band": "banda_ft", "ai_passes": "4", "ai_device": "cpu"})
+    assert (s.ai_voice, s.ai_band, s.ai_passes, s.device) == ("voz_agil", "banda_ft", 4, "cpu")
+    p.update({"ai_device": "auto"})
+    assert s.device == "auto"
+    s.device = "cpu"  # la Mac pasó sola al procesador: tocar otro ajuste no lo pisa
+    p.update({"ui_volume": 0.4})
+    assert s.device == "cpu"
+    for k in ("ai_voice", "ai_backing", "ai_band"):
+        assert CHOICES[k] <= set(MODELS)
+    g = Gpu(4.0)
+    g.on = True
+    g.configure(4.0, False)
+    assert g.on is True
+    g.configure(1.0, True)
+    assert g.on is None
+
+
+def test_catalog_and_remove(tmp_path):
+    from karaoke.ia import pesos
+
+    (tmp_path / "compactos").mkdir()
+    head = json.dumps({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    data = struct.pack("<Q", len(head)) + head + b"\0" * 4
+    for n in pesos.MODELS["banda_ft"]["parts"]:
+        assert not pesos.ready(tmp_path, "banda_ft")
+        (tmp_path / "compactos" / f"{n}.safetensors").write_bytes(data)
+    cat = {m["id"]: m for m in pesos.catalog(tmp_path, {"voz"})}
+    assert cat["banda_ft"]["ready"] and cat["voz"]["used"] and not cat["voz"]["ready"] and "ft_voz" not in cat
+    pesos.remove(tmp_path, "banda_ft")
+    assert not pesos.ready(tmp_path, "banda_ft")
+
+
+def _redo_rig(tmp_path, monkeypatch, fail=False):
+    from karaoke import pipeline as P
+    from karaoke import separate, sonido
+    from karaoke.config import Settings
+    from karaoke.db import DB
+
+    s = Settings(data_dir=tmp_path / "lib", models_dir=tmp_path / "m", separation="rapida")
+    s.ensure_dirs()
+    db = DB(s.db_path)
+    sid = db.add_song("https://www.youtube.com/watch?v=x", "x")[0]
+    d = s.song_dir(sid)
+    (d / "stems" / "v_k+2_t100").mkdir(parents=True)
+    for n in ("vocals", "drums", "bass", "other", "lead", "backing"):
+        (d / "stems" / f"{n}.flac").write_bytes(b"viejo")
+    (d / "audio.m4a").write_bytes(b"x")
+    pl = P.Pipeline(s, db, notify=lambda m: None)
+    monkeypatch.setattr(sonido, "decode", lambda p: np.zeros((2, 100), np.float32))
+    monkeypatch.setattr(pl, "_make_pitch", lambda *a: None)
+
+    def fast(st, mix, stems, say):
+        stems.mkdir(parents=True)
+        for n in ("vocals", "drums", "bass", "other"):
+            (stems / f"{n}.flac").write_bytes(b"nuevo")
+
+    def backing(st, stems, say):
+        if fail:
+            raise RuntimeError("se cortó")
+        for n in ("lead", "backing"):
+            (stems / f"{n}.flac").write_bytes(b"nuevo")
+
+    monkeypatch.setattr(separate, "split_fast", fast)
+    monkeypatch.setattr(separate, "separate_backing", backing)
+    return pl, sid, d
+
+
+def test_redo_stems_swaps_everything(tmp_path, monkeypatch):
+    pl, sid, d = _redo_rig(tmp_path, monkeypatch)
+    pl.redo_stems(sid)
+    assert {p.read_bytes() for p in (d / "stems").glob("*.flac")} == {b"nuevo"}
+    assert len(list((d / "stems").glob("*.flac"))) == 6
+    assert not (d / "stems" / "v_k+2_t100").exists() and not (d / "stems.nuevas").exists()
+
+
+def test_redo_stems_keeps_the_old_ones_if_it_fails(tmp_path, monkeypatch):
+    pl, sid, d = _redo_rig(tmp_path, monkeypatch, fail=True)
+    with pytest.raises(RuntimeError):
+        pl.redo_stems(sid)
+    assert {p.read_bytes() for p in (d / "stems").glob("*.flac")} == {b"viejo"}
+    assert (d / "stems" / "v_k+2_t100").exists() and not (d / "stems.nuevas").exists()
+
+
+def test_phones_do_not_see_folders_of_this_pc(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from karaoke.config import Settings
+    from karaoke.server import create_app
+
+    app = create_app(Settings(data_dir=tmp_path / "lib", models_dir=tmp_path / "m"), start_worker=False)
+    here, phone = TestClient(app), TestClient(app, client=("192.168.1.50", 5000))
+    mine = tmp_path / "Mis cosas"
+    mine.mkdir()
+    with here:
+        with here.websocket_connect("/ws") as a, phone.websocket_connect("/ws") as b:
+            here.post("/api/settings", json={"out_dir": str(mine)}).raise_for_status()
+
+            def settings_of(ws):
+                while (m := ws.receive_json())["type"] != "settings":
+                    pass
+                return m["prefs"]
+
+            assert settings_of(a)["out_dir"] == str(mine)
+            seen = settings_of(b)
+            assert "out_dir" not in seen and "mix_format" in seen
+        assert here.get("/api/settings").json()["out_dir"] == str(mine)
+        assert "out_dir" not in phone.get("/api/settings").json()
+        sid = here.post("/api/songs", json={"input": "https://youtu.be/T_FkEw27XJ0"}).json()["song"]["id"]
+        assert "folder" in here.get(f"/api/songs/{sid}").json()
+        assert "folder" not in phone.get(f"/api/songs/{sid}").json()
+        assert phone.post(f"/api/songs/{sid}/separate").status_code == 403
+        assert phone.delete("/api/models/coros_gabox").status_code == 403

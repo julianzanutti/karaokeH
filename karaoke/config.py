@@ -22,6 +22,20 @@ def home() -> Path:
     return ROOT
 
 
+OUT = {"daw": "KaraokeH - Pistas", "mix": "KaraokeH - Mezclas", "pdf": "KaraokeH - Cifrados"}
+
+
+def out_root(chosen: str = "") -> Path:
+    """Dónde se guarda lo que el usuario exporta: la carpeta que eligió en Ajustes o, si no eligió, Música."""
+    if chosen:
+        p = Path(chosen)
+        if not p.is_dir():
+            raise RuntimeError(f"No está la carpeta {p}. Si es de un disco externo, enchufalo; si no, elegí otra en Ajustes → Archivos")
+        return p
+    music = Path.home() / "Music"
+    return music if music.exists() else Path.home()
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: home() / "library")
@@ -36,6 +50,10 @@ class Settings:
     stems_model: str = "htdemucs.yaml"
     backing_model: str = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
     whisper_model: str = "large-v3"  # reconoce mejor el canto que turbo (medido)
+    ai_voice: str = "voz"  # qué red hace cada cosa (ver karaoke/ia/pesos.py)
+    ai_backing: str = "coros"
+    ai_band: str = "banda"
+    ai_passes: int = 2  # cuántas veces se pasa cada pedazo
     max_height: int = 1080
     device: str = "auto"  # auto | cuda | mps (Mac) | cpu
     vram_reserve_gb: float = 4.0  # memoria de la placa que siempre queda libre (otros programas, por las dudas)

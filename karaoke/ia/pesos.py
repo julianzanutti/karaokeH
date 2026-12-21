@@ -29,8 +29,30 @@ MODELS: dict[str, dict[str, Any]] = {
               "sha": "8726e21a", "label": "separador de instrumentos"},
     "letra": {"file": "mms-aligner.safetensors", "label": "sincronizador de letra",
               "urls": ["https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner/resolve/main/model.safetensors"]},
+    # ---- los que se eligen en Ajustes → Avanzado. Misma red, otros pesos (se comprobó pieza por pieza que encajan)
+    "voz_limpia": {"file": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt", "urls": [SEP], "net": "mel", "mb": 913,
+                   "label": "separador de voz (Kim bleedless)"},
+    "voz_llena": {"file": "bs_roformer_vocals_revive_v3e_unwa.ckpt", "urls": [SEP], "net": "bs", "mb": 639,
+                  "sha": "1b0751b9a15c591407c3b77f08eb4ad3005e42e96051f3f2b39760f1130c467b",
+                  "label": "separador de voz (Revive v3e)"},
+    "voz_agil": {"file": "vocals_mel_band_roformer.ckpt", "urls": [SEP], "net": "mel", "mb": 913,
+                 "label": "separador de voz (Kim Mel-RoFormer)"},
+    "coros_gabox": {"file": "mel_band_roformer_karaoke_gabox_v2.ckpt", "urls": [SEP], "net": "mel", "mb": 913,
+                    "sha": "ec34be50327aeaf1a996c27977f5c30d1ac80c0076d69683d3e5184c31ea29d3",
+                    "label": "separador de coros (Gabox v2)"},
+    "banda_ft": {"parts": ["ft_bateria", "ft_bajo", "ft_resto", "ft_voz"], "mb": 336, "need": (1.2, 1.8),
+                 "label": "separador de instrumentos (HTDemucs afinado)"},
+    **{n: {"file": f, "urls": ["https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/"], "sha": f[9:17],
+           "label": "separador de instrumentos (HTDemucs afinado)", "inner": True}
+       for n, f in {"ft_bateria": "f7e0c4bc-ba3fe64a.th", "ft_bajo": "d12395a8-e57c48e6.th",
+                    "ft_resto": "92cfc3b6-ef3bcb9c.th", "ft_voz": "04573f0d-f3cf25b2.th"}.items()},
 }
+MODELS["voz"].update(net="bs", mb=639)
+MODELS["coros"].update(net="mel", mb=913)
+MODELS["banda"]["mb"], MODELS["letra"]["mb"] = 84, 1262
 _loaded: dict[str, Any] = {}
+_which: dict[str, tuple[str, str]] = {}  # con qué modelo y en qué placa está cargado cada papel
+_base: dict[str, tuple[float, float]] = {}
 _lock = threading.RLock()
 
 
@@ -62,7 +84,25 @@ def whole(path: Path) -> bool:
 
 
 def ready(models_dir: Path, name: str) -> bool:
-    return whole(models_dir / "compactos" / f"{name}.safetensors")
+    return all(whole(models_dir / "compactos" / f"{n}.safetensors") for n in MODELS[name].get("parts", [name]))
+
+
+def catalog(models_dir: Path, used: set[str]) -> list[dict[str, Any]]:
+    out = []
+    for n, m in MODELS.items():
+        if not m.get("inner"):
+            files = [models_dir / "compactos" / f"{x}.safetensors" for x in m.get("parts", [n])]
+            here = ready(models_dir, n)
+            out.append({"id": n, "label": m["label"], "ready": here, "used": n in used,
+                        "mb": round(sum(f.stat().st_size for f in files) / 1e6) if here else m["mb"]})
+    return out
+
+
+def remove(models_dir: Path, name: str) -> None:
+    """Borra un modelo bajado (se vuelve a bajar si se elige de nuevo)."""
+    for n in MODELS[name].get("parts", [name]):
+        for f in (models_dir / "compactos" / f"{n}.safetensors", models_dir / MODELS[n]["file"]):
+            f.unlink(missing_ok=True)
 
 
 def _download(models_dir: Path, name: str, say: Callable[[float], None] | None) -> Path:
@@ -108,6 +148,10 @@ def _download(models_dir: Path, name: str, say: Callable[[float], None] | None) 
 
 def ensure(models_dir: Path, name: str, say: Callable[[float], None] | None = None) -> Path:
     """Deja listo el archivo compacto (lo baja y convierte si hace falta)."""
+    if parts := MODELS[name].get("parts"):
+        for k, n in enumerate(parts):
+            ensure(models_dir, n, (lambda p, k=k: say((k + p) / len(parts))) if say else None)
+        return models_dir / "compactos"
     out = models_dir / "compactos" / f"{name}.safetensors"
     if out.exists():
         if whole(out):
@@ -121,11 +165,12 @@ def ensure(models_dir: Path, name: str, say: Callable[[float], None] | None = No
 
     log.info("Compactando %s", src.name)
     meta: dict[str, str] = {}
-    if name == "banda":
-        want = MODELS[name]["sha"]
-        if hashlib.sha256(src.read_bytes()).hexdigest()[:8] != want:
-            src.unlink()
-            raise RuntimeError("El archivo del separador de instrumentos llegó dañado; se vuelve a bajar la próxima")
+    if want := MODELS[name].get("sha"):
+        with open(src, "rb") as f:
+            good = hashlib.file_digest(f, "sha256").hexdigest().startswith(want)
+        if not good:
+            _damaged(src, models_dir, name)
+    if src.suffix == ".th":
         sd, kwargs = _read_demucs(src)
         meta["kwargs"] = json.dumps(kwargs)
     elif name == "letra":
@@ -184,11 +229,16 @@ def _read_demucs(src: Path) -> tuple[dict, dict]:
     return pk["state"], kw
 
 
-def load(models_dir: Path, name: str, dev: str, say: Callable[[float], None] | None = None):
-    """La red lista para usar (queda cargada hasta unload). Antes se hace lugar en la placa (ver karaoke/gpu.py)."""
+def load(models_dir: Path, name: str, dev: str, say: Callable[[float], None] | None = None, variant: str = ""):
+    """name = para qué es (voz, coros, banda, letra); variant = qué modelo lo hace. La red lista para usar (queda cargada hasta unload). Antes se hace lugar en la placa (ver karaoke/gpu.py)."""
+    variant = variant or name
+    if name in _loaded and _which.get(name) != (variant, dev):
+        unload(name)  # se cambió en Ajustes
     if dev == "cuda":
-        from ..gpu import gpu
+        from ..gpu import NEED, gpu
 
+        _base.setdefault(name, NEED.get(name, (1.0, 1.0)))
+        NEED[name] = MODELS[variant].get("need", _base[name])
         gpu.ensure(name)
     with _lock:
         if name in _loaded:
@@ -197,12 +247,13 @@ def load(models_dir: Path, name: str, dev: str, say: Callable[[float], None] | N
         from safetensors import safe_open
         from safetensors.torch import load_file
 
-        path = ensure(models_dir, name, say)
+        path = ensure(models_dir, variant, say)
+        files = [path / f"{n}.safetensors" for n in MODELS[variant]["parts"]] if path.is_dir() else [path]
         with _skip_init():
             if name in ("voz", "coros"):
                 from .roformer import RoFormer
 
-                net = RoFormer("bs" if name == "voz" else "mel")
+                net = RoFormer(MODELS[variant]["net"])
             elif name == "letra":
                 from .wav2vec import Aligner
 
@@ -210,16 +261,21 @@ def load(models_dir: Path, name: str, dev: str, say: Callable[[float], None] | N
             else:
                 from fractions import Fraction
 
-                from .demucs import build
+                from .demucs import Four, build
 
-                with safe_open(str(path), "pt") as f:
-                    kw = json.loads(f.metadata()["kwargs"])
-                if "segment" in kw:
-                    kw["segment"] = Fraction(kw["segment"]).limit_denominator(100)
-                net = build(kw)
+                nets = []
+                for p in files:
+                    with safe_open(str(p), "pt") as f:
+                        kw = json.loads(f.metadata()["kwargs"])
+                    if "segment" in kw:
+                        kw["segment"] = Fraction(kw["segment"]).limit_denominator(100)
+                    nets.append(build(kw))
+                net = nets[0] if len(nets) == 1 else Four(nets)
         half = dev == "cuda" and name != "banda"  # Demucs mezcla precisiones por dentro: pesos en 32 y autocast
         net = net.half() if half else net.float()
-        net.load_state_dict(load_file(str(path)))
+        for part, p in zip([net] if len(files) == 1 else net.nets, files):
+            part.load_state_dict(load_file(str(p)))
+        _which[name] = (variant, dev)
         _loaded[name] = net.eval().requires_grad_(False).to(dev)
         return _loaded[name]
 

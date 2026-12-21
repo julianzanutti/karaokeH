@@ -151,6 +151,14 @@ def is_local(host: str | None) -> bool:
     return (host or "") in LOCAL
 
 
+def for_phones(msg: dict[str, Any]) -> dict[str, Any]:
+    """Lo mismo sin las carpetas de esta PC: la ruta lleva el nombre del usuario y a un celular no le sirve."""
+    out = {k: v for k, v in msg.items() if k not in ("folder", "out_dir")}
+    if isinstance(out.get("prefs"), dict):
+        out["prefs"] = {k: v for k, v in out["prefs"].items() if k != "out_dir"}
+    return out
+
+
 def phone_allowed(method: str, path: str) -> bool:
     if method in ("GET", "HEAD", "OPTIONS"):
         return True
@@ -261,9 +269,10 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
     async def broadcast(msg: dict[str, Any], role: str | None = None) -> None:
         data = json.dumps(msg, ensure_ascii=False)
-        targets = [ws for ws, c in list(clients.items()) if role is None or c.get("role") == role]
+        targets = [(ws, c["local"]) for ws, c in list(clients.items()) if role is None or c.get("role") == role]
         if targets:
-            await asyncio.gather(*(send(ws, data) for ws in targets))
+            away = json.dumps(for_phones(msg), ensure_ascii=False)
+            await asyncio.gather(*(send(ws, data if local else away) for ws, local in targets))
 
     def notify(msg: dict[str, Any]) -> None:
         loop = state["loop"]
@@ -418,8 +427,8 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
     # ---------- ajustes ----------
     @app.get("/api/settings")
-    def get_settings() -> dict[str, Any]:
-        return prefs.values
+    def get_settings(request: Request) -> dict[str, Any]:
+        return prefs.values if is_local(request.client.host if request.client else None) else for_phones(prefs.values)
 
     @app.post("/api/settings")
     async def set_settings(payload: dict = Body(...)) -> dict[str, Any]:
@@ -427,8 +436,36 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             values = prefs.reset() if payload.get("_reset") else prefs.update(payload)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        pipeline.apply_prefs()
         await broadcast({"type": "settings", "prefs": values})
         return values
+
+    @app.get("/api/models")
+    def list_models() -> list[dict[str, Any]]:
+        """Los modelos de IA que se pueden elegir: si están bajados, cuánto pesan y cuál se usa."""
+        from .ia import pesos
+
+        return pesos.catalog(s.models_dir, {s.ai_voice, s.ai_backing, s.ai_band, "letra"})
+
+    @app.delete("/api/models/{name}")
+    def drop_model(name: str) -> dict[str, Any]:
+        from .ia import pesos
+
+        if name not in pesos.MODELS:
+            raise HTTPException(404, "No existe ese modelo")
+        if name in {s.ai_voice, s.ai_backing, s.ai_band, "letra"}:
+            raise HTTPException(409, "Es el que se está usando: elegí otro antes de borrarlo")
+        pesos.remove(s.models_dir, name)
+        return {"ok": True}
+
+    @app.post("/api/songs/{sid}/separate")
+    async def separate_again(sid: int) -> dict[str, Any]:
+        """Separar de nuevo un tema que ya está, con los modelos elegidos."""
+        need_song(sid)
+        if not pipeline.is_complete(sid):
+            raise HTTPException(409, "Este tema todavía se está preparando")
+        pipeline.enqueue(sid, "stems")
+        return {"ok": True}
 
     @app.post("/api/backing/all")
     async def backing_all() -> dict[str, Any]:
@@ -456,13 +493,14 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         return db.list_songs(q, player, ready, fav)
 
     @app.get("/api/songs/{sid}")
-    def song(sid: int) -> dict[str, Any]:
+    def song(sid: int, request: Request) -> dict[str, Any]:
         stems = s.song_dir(sid) / "stems"
         have = sorted(p.stem for p in stems.glob("*.flac")) if stems.exists() else []
         v, a = video_file(s.song_dir(sid)), audio_file(s.song_dir(sid))
-        return {**need_song(sid), "stems": have, "has_video": bool(v), "folder": str(s.song_dir(sid)),
+        out = {**need_song(sid), "stems": have, "has_video": bool(v), "folder": str(s.song_dir(sid)),
                 "video": v.name if v else "", "audio": a.name if a else "",
                 "live_seconds": live_seconds(s.song_dir(sid) / "live")}
+        return out if is_local(request.client.host if request.client else None) else for_phones(out)
 
     async def add_one(url: str, title: str = "", thumbnail: str = "", player_id: Any = None,
                       queue: bool = False) -> tuple[dict[str, Any], bool]:
@@ -638,7 +676,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         mix = {k: _num(mix.get(k, 1), 0, 1.5, 1) for k in ("guide", "backing", "drums", "bass", "other")}
         try:
             out = await asyncio.to_thread(pipeline.export_mix, sid, mix, int(_num(payload.get("key"), -6, 6, 0)),
-                                          _num(payload.get("tempo"), 0.5, 1.3, 1.0))
+                                          _num(payload.get("tempo"), 0.5, 1.3, 1.0), str(prefs["mix_format"]))
         except RuntimeError as e:
             raise HTTPException(409, str(e)) from e
         return {"file": str(out)}
@@ -647,6 +685,10 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     async def export_daw_all(payload: dict = Body(default={})) -> dict[str, Any]:
         ids = [x["id"] for x in db.list_songs(only_ready=True) if x.get("done", 1)]
         midi, chop = bool(payload.get("midi")), bool(payload.get("sampler"))
+        try:
+            folder = str(pipeline.daw_root())
+        except RuntimeError as e:  # la carpeta elegida no está (disco desenchufado)
+            raise HTTPException(409, str(e)) from e
 
         def run() -> None:
             ok = 0
@@ -657,10 +699,10 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
                     ok += 1
                 except Exception as e:  # noqa: BLE001
                     log.warning("No se pudieron guardar las pistas de %s: %s", sid, e)
-            notify({"type": "notice", "text": f"Pistas guardadas: {ok} temas en {pipeline.daw_root()}"})
+            notify({"type": "notice", "text": f"Pistas guardadas: {ok} temas en la carpeta {Path(folder).name}"})
 
         threading.Thread(target=run, name="karaoke-daw", daemon=True).start()
-        return {"queued": len(ids), "folder": str(pipeline.daw_root())}
+        return {"queued": len(ids), "folder": folder}
 
     # ---- la cola de preparación (de a un tema): verla, ordenarla, pausarla ----
     @app.get("/api/proc")

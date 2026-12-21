@@ -6,6 +6,7 @@ import json
 import logging
 import random
 import re
+import subprocess
 import sys
 import unicodedata
 from pathlib import Path
@@ -16,7 +17,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject, 
 from PySide6.QtQml import QJSValue
 
 from .. import __version__, correcciones, teoria
-from ..config import Settings
+from ..config import OUT, Settings, out_root
 from ..prefs import DEFAULTS
 from . import juego as J
 from .enlace import Api, Room
@@ -708,6 +709,7 @@ class App(QObject):
         self.daw: dict[str, Any] = {}  # la exportación de pistas en curso: {sid, p, text, folder}
         self.proc: dict[str, Any] = {"order": [], "held": [], "hold_all": False, "current": None, "step": "", "waits": {}}
         self.sound_ok = False
+        self._last_saved: dict[str, str] = {}  # lo último que se guardó de cada cosa
         self.open_files = True  # abrir lo que se guarda con el programa de la PC (las pruebas lo apagan)
 
         self.motor = Motor()
@@ -906,11 +908,54 @@ class App(QObject):
 
     @Slot(int, int, float)
     def exportMix(self, sid: int, key: int, tempo: float) -> None:
-        """Un MP3 con la mezcla que se está escuchando."""
-        self.toast("Guardando el MP3…")
+        """Un archivo con la mezcla que se está escuchando."""
+        self.toast("Guardando la mezcla…")
         self.api("POST", f"/api/songs/{sid}/mix", {"mix": {k: v for k, v in self.mix.items() if k != "preset"},
                                                    "key": key, "tempo": tempo},
-                 lambda v: self.toast(f"Guardado en Música: {Path(v['file']).name}"))
+                 lambda v: self._saved("mix", v["file"]))
+
+    # ---- lo que guarda el usuario ----
+    outDir = Property(str, lambda s: s.prefs.get("out_dir") or str(out_root()), notify=prefsChanged)
+
+    def _saved(self, kind: str, file: str) -> None:
+        self._last_saved[kind] = file
+        self.toast(f"Guardado en {Path(file).parent.parent.name if self.prefs.get('out_dir') else 'Música'}: {Path(file).name}")
+
+    @Slot("QVariant")
+    def setOutDir(self, url: Any) -> None:
+        """La carpeta donde se guardan mezclas, pistas y cifrados. Vacío = Música."""
+        url = unwrap(url)
+        path = QUrl(url.toString() if isinstance(url, QUrl) else str(url)).toLocalFile() if url else ""
+        if path:
+            path = str(Path(path))
+            try:  # ¿se puede escribir ahí?
+                probe = Path(path) / ".karaokeh-prueba"
+                probe.write_bytes(b"")
+                probe.unlink()
+            except OSError:
+                self.toast("En esa carpeta no se puede guardar: elegí otra")
+                return
+        self.setPref("out_dir", path)
+        self.toast(f"Se guarda en {self.prefs['out_dir'] or 'Música'}")
+
+    @Slot(str)
+    def openOut(self, kind: str) -> None:
+        """Abre el explorador donde quedó lo guardado, con el último archivo marcado."""
+        file = self._last_saved.get(kind)
+        if file and Path(file).exists() and self.open_files:
+            if sys.platform == "win32":
+                subprocess.Popen(f'explorer /select,"{file}"')
+                return
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", file])
+                return
+        try:
+            root = out_root(self.prefs.get("out_dir", ""))
+        except RuntimeError as e:
+            self.toast(str(e))
+            return
+        sub = root / OUT.get(kind, "")
+        self.openFolder(str(sub if sub.exists() else root))
 
     @Slot(int, int, int)
     def savePdf(self, sid: int, key: int, capo: int) -> None:
@@ -925,16 +970,19 @@ class App(QObject):
             name, artist = s.get("track") or s.get("title") or "Tema", s.get("artist") or ""
             ch = Chords(d.get("acordes"), key, capo, self.prefs.get("chord_names") == "latin",
                         lyric_sections(d["lines"], float(s.get("duration") or 0), J.chorus_set(d["lines"])))
-            music = Path.home() / "Music"
-            out = (music if music.exists() else Path.home()) / "KaraokeH - Cifrados" / \
-                (safe_name(f"{artist} - {name}" if artist else name) + (f" ({key:+d})" if key else "") + ".pdf")
+            try:
+                root = out_root(self.prefs.get("out_dir", ""))
+            except RuntimeError as e:
+                self.toast(str(e))
+                return
+            out = root / OUT["pdf"] / (safe_name(f"{artist} - {name}" if artist else name) + (f" ({key:+d})" if key else "") + ".pdf")
             try:
                 cifrado.save(out, name, artist, ch, d["lines"], float(s.get("lyrics_offset") or 0),
                              "Menlo" if sys.platform == "darwin" else "Consolas")
             except (RuntimeError, OSError) as e:
                 self.toast(f"No se pudo guardar el PDF: {e}")
                 return
-            self.toast(f"Guardado en Música: {out.name}")
+            self._saved("pdf", str(out))
             if self.open_files:
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
 
@@ -1451,7 +1499,7 @@ class App(QObject):
         i, logs = self.info, self.s.data_dir / "logs"
         out = [f"KaraokeH {__version__} · {platform.platform()}",
                f"Placa: {i.get('gpu_name') or 'sin NVIDIA'} {i.get('vram_gb') or ''} GB · {len(self.songs_by_id)} temas",
-               "Ajustes cambiados: " + json.dumps({k: v for k, v in self.prefs.items() if DEFAULTS.get(k) != v},
+               "Ajustes cambiados: " + json.dumps({k: v for k, v in self.prefs.items() if DEFAULTS.get(k) != v and k != "out_dir"},
                                                   ensure_ascii=False)]
         for name in ("pantalla.anterior.log", "pantalla.log", "cerebro.log"):
             try:
@@ -1493,4 +1541,5 @@ class App(QObject):
     def openFolder(self, path: str) -> None:
         from PySide6.QtGui import QDesktopServices
 
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path or str(self.s.data_dir)))
+        if self.open_files:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path or str(self.s.data_dir)))

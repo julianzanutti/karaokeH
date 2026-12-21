@@ -16,5 +16,6 @@ Dialog {
     Opt { text: "Acordes y cifrado"; icon: 0xE8D6; visible: !!m.v && m.v.ready && app.appMode === "ensayo"; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Acordes", { sid: id }) } }
     Opt { text: "Pistas para un DAW o un sampler"; icon: 0xE8D6; visible: !!m.v && m.v.ready; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Pistas", { sid: id }) } }
     Opt { text: "Editar letra, partes y sonido"; icon: 0xE70F; onActivated: { const id = m.sid; m.done(undefined); ui.go("Editor", { sid: id }) } }
+    Opt { text: "Separar de nuevo"; icon: 0xE72C; visible: !!m.v && m.v.ready; onActivated: { const id = m.sid; m.done(undefined); ui.ask("¿Separar de nuevo?", "Se vuelven a sacar la voz y los instrumentos con los modelos elegidos en Ajustes → Avanzado. Las pistas de ahora se reemplazan recién cuando terminan las nuevas. La letra y los acordes no se tocan.", "Separar", false, () => app.call("POST", "/api/songs/" + id + "/separate", {}, r => { if (r) app.toast("Separando de nuevo, de fondo") })) } }
     Opt { text: "Sorpresa"; icon: 0xE8B1; onActivated: { const id = app.randomSong(); m.done(undefined); if (id > 0) { app.sfx("fanfare"); ui.lastSong = id; ui.sing(id) } } }
 }

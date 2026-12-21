@@ -32,13 +32,19 @@ class NoRoom(RuntimeError):
 
 class Gpu:
     def __init__(self, reserve_gb: float = 4.0):
-        self.reserve = reserve_gb
+        self.reserve = self.asked = reserve_gb
+        self.exact = False  # el margen lo eligió el usuario
         self.lock = threading.RLock()
         self.pinned: set[str] = set()  # el que se está usando ahora: no se saca
         self.streaming = False  # separando la voz: la letra se alinea a la par, así que "voz" tampoco se saca
         self.on: bool | None = None
         self.unloaders: dict[str, Callable[[], None]] = {}
         self.loaded: Callable[[], set[str]] = lambda: set()
+
+    def configure(self, asked: float, exact: bool) -> None:
+        """Cuánta memoria se deja libre. exact: la que eligió el usuario, tal cual (nunca más del 60 % de la placa)."""
+        if (asked, exact) != (self.asked, self.exact):
+            self.asked, self.exact, self.on = asked, exact, None
 
     def available(self) -> bool:
         if self.on is None:
@@ -48,7 +54,7 @@ class Gpu:
                 self.on = torch.cuda.is_available()
                 if self.on:
                     total = torch.cuda.mem_get_info()[1]
-                    self.reserve = fair_reserve(total / GB, self.reserve)
+                    self.reserve = (min(self.asked, total / GB * 0.6) if self.exact else fair_reserve(total / GB, self.asked))
                     frac = max(0.2, min(1.0, (total - self.reserve * GB) / total))
                     torch.cuda.set_per_process_memory_fraction(frac)  # techo para PyTorch: el margen no se toca
                     log.info("Placa de %.1f GB: se dejan %.1f GB libres siempre", total / GB, self.reserve)

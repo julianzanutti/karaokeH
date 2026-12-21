@@ -31,7 +31,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import sonido, youtube
-from .config import Settings
+from .config import OUT, Settings, out_root
 from .db import DB
 
 log = logging.getLogger("karaoke.pipeline")
@@ -40,7 +40,7 @@ EARLY = 28.0  # segundos de voz separada para habilitar el tema
 MARGIN = 10.0  # ventaja mínima que tiene que quedar siempre entre la separación y lo que se canta
 IDLE = 180  # segundos sin trabajo para soltar la placa de video
 # prioridad de cada trabajo de la GPU: menor = antes
-PRIO = {"voice": 0, "lyrics": 1, "refine": 5, "backing": 8}
+PRIO = {"voice": 0, "lyrics": 1, "refine": 5, "backing": 8, "stems": 9}
 TRIES = 4  # si un tema falla se reintenta solo 3 veces; recién al cuarto intento queda con error
 NEED_DISK = 1.5  # GB libres para empezar un tema (video, pistas y lo provisorio)
 WAIT = [15, 45, 90]  # segundos antes de cada reintento
@@ -92,6 +92,29 @@ def has_backing(stems: Path) -> bool:
 
 def has_stems(stems: Path) -> bool:
     return all((stems / f"{s}.flac").exists() for s in STEMS)
+
+
+def _swap_stems(new: Path, stems: Path) -> None:
+    """Pone las pistas nuevas en el lugar de las viejas. Windows no deja pisar un archivo que se está leyendo (alguien
+    lo está escuchando justo ahora): se espera un poco."""
+    names = {p.name for p in new.glob("*.flac")}
+    for p in stems.glob("v_k*"):
+        shutil.rmtree(p, ignore_errors=True)  # las de otro tono o velocidad salen de las viejas
+
+    def patient(fn: Callable[[], Any]) -> None:
+        for k in range(40):
+            try:
+                return fn()
+            except PermissionError:
+                if k == 39:
+                    raise
+                time.sleep(0.5)
+
+    for p in sorted(new.glob("*.flac")):
+        patient(lambda p=p: p.replace(stems / p.name))
+    for p in stems.glob("*.flac"):
+        if p.name not in names:
+            patient(lambda p=p: p.unlink(missing_ok=True))
 
 
 def can_start(avail: float, total: float, speed: float) -> bool:
@@ -220,7 +243,7 @@ class Pipeline:
         from .gpu import gpu
         from .ia import pesos
 
-        gpu.reserve = float(settings.vram_reserve_gb)
+        self.apply_prefs()
         gpu.loaded = lambda: set(pesos.loaded()) | ({"whisper"} if align.whisper_loaded() else set())
         gpu.unloaders = {n: (lambda n=n: pesos.unload(n)) for n in ("voz", "coros", "banda", "letra")}
         gpu.unloaders["whisper"] = align.unload_whisper
@@ -228,6 +251,12 @@ class Pipeline:
 
     def pref(self, key: str, default: Any = None) -> Any:
         return self.prefs[key] if self.prefs is not None else default
+
+    def apply_prefs(self) -> None:
+        from .gpu import gpu
+
+        r = str(self.pref("ai_reserve", "auto"))
+        gpu.configure(float(self.s.vram_reserve_gb if r == "auto" else r), r != "auto")
 
     # ---- control ----
     def start(self) -> None:
@@ -253,7 +282,8 @@ class Pipeline:
         return self.current == sid
 
     def enqueue(self, song_id: int, job: str = "full", first: bool = False, **kw: Any) -> None:
-        """job: "full" (preparar el tema), "lyrics" (rehacer la letra), "backing" (separar coros)."""
+        """job: "full" (preparar el tema), "lyrics" (rehacer la letra), "backing" (separar coros), "stems" (separar
+        todo de nuevo, con los modelos elegidos en Ajustes)."""
         if job != "full":
             self._put(job, song_id, kw)
             return
@@ -415,12 +445,12 @@ class Pipeline:
                 try:
                     if self.db.get_song(sid):
                         self._yield_to_singer()
-                        self.current, self.step = sid, {"lyrics": "Letra nueva", "backing": "Coros"}.get(job, job)
+                        self.current, self.step = sid, {"lyrics": "Letra nueva", "backing": "Coros", "stems": "Separar de nuevo"}.get(job, job)
                         self._models_loaded = True
                         from .gpu import gpu
 
                         gpu.job()
-                        fn = {"lyrics": self.redo_lyrics, "backing": self.backing}[job]
+                        fn = {"lyrics": self.redo_lyrics, "backing": self.backing, "stems": self.redo_stems}[job]
                         self._guarded(job, sid, fn, sid, **kw)
                 finally:
                     with self._lock:
@@ -539,7 +569,7 @@ class Pipeline:
             no_disk = _disk_full(e)
             if no_disk:
                 n = self._tries[str(sid)] = TRIES  # insistir no hace lugar: se avisa enseguida
-            full = job not in ("lyrics", "backing")  # un paso del tema entero (no un pedido corto de letra o coros)
+            full = job not in ("lyrics", "backing", "stems")  # un paso del tema entero (no un pedido corto de letra o coros)
             if n < TRIES:
                 wait = WAIT[max(1, min(n, len(WAIT))) - 1]
                 if not complete:
@@ -738,9 +768,11 @@ class Pipeline:
             self._chords(sid, sheet=sheet)
 
     # ---- pistas separadas para un DAW (Ableton, FL, Logic, Reaper...) ----
+    def out_root(self, kind: str) -> Path:
+        return out_root(self.pref("out_dir", "")) / OUT[kind]
+
     def daw_root(self) -> Path:
-        music = Path.home() / "Music"
-        return (music if music.exists() else Path.home()) / "KaraokeH - Pistas"
+        return self.out_root("daw")
 
     def export_daw(self, sid: int, midi: bool = False, sampler: bool = False,
                    say: Callable[[float, str], None] | None = None) -> Path:
@@ -753,7 +785,7 @@ class Pipeline:
             raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
         return daw.export(self.s.song_dir(sid), self.daw_root(), song, midi=midi, sampler=sampler, say=say)
 
-    def export_mix(self, sid: int, mix: dict[str, Any], key: int, tempo: float) -> Path:
+    def export_mix(self, sid: int, mix: dict[str, Any], key: int, tempo: float, fmt: str = "mp3") -> Path:
         from . import mezcla
         from .variants import make_variant, normalize
 
@@ -762,9 +794,10 @@ class Pipeline:
         if not song or not has_stems(d / "stems"):
             raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
         key, tempo = normalize(key, tempo)
+        root = self.out_root("mix")  # antes de trabajar: si el disco no está, se avisa enseguida
         folder = d / make_variant(d / "stems", key, tempo)
-        return mezcla.export(folder, self.daw_root().with_name("KaraokeH - Mezclas"), song["artist"],
-                             song["track"] or song["title"], mix, key, tempo)
+        return mezcla.export(folder, root, song["artist"],
+                             song["track"] or song["title"], mix, key, tempo, fmt)
 
     def save_chord_edits(self, sid: int, ed: dict[str, Any]) -> None:
         from . import correcciones as C
@@ -991,6 +1024,45 @@ class Pipeline:
         separate.separate_backing(self.s, stems, self._say(sid, 0.0, 0.98))
         self._make_pitch(sid)
         self._set(sid, status="ready", progress=1.0, stage="Lista")
+
+    def redo_stems(self, sid: int) -> None:
+        """Separa el tema de nuevo con los modelos elegidos. Las pistas que hay siguen sonando hasta que las nuevas
+        están enteras: si falla o se cancela, el tema queda como estaba."""
+        from . import separate
+        from .gpu import NoRoom
+
+        d = self.s.song_dir(sid)
+        stems, new = d / "stems", d / "stems.nuevas"
+        src = audio_file(d)
+        if not src:
+            raise RuntimeError("No está el audio original de este tema")
+        shutil.rmtree(new, ignore_errors=True)
+        try:
+            mix = sonido.decode(src)
+            mix /= max(1.0, float(np.abs(mix).max()))
+            if self.s.separation == "rapida":
+                separate.split_fast(self.s, mix, new, self._say(sid, 0.0, 0.8))
+            else:
+                separate.load(self.s, "voz", self._say(sid, 0.0, 0.1))
+                say, n = self._say(sid, 0.1, 0.6), mix.shape[1]
+                voice, inst = separate.voice_stream(self.s, mix, new / "live",
+                                                    lambda _v, done, _x: say(done / n, "Separando la voz de nuevo"))
+                separate.save_voice(new, voice, inst)
+                del voice, inst
+                separate.split_band(self.s, new, self._say(sid, 0.6, 0.8))
+            if has_backing(stems) or self.pref("backing_vocals", False):
+                try:
+                    separate.separate_backing(self.s, new, self._say(sid, 0.8, 0.97))
+                except NoRoom:
+                    log.info("Tema %s: sin lugar en la placa para los coros", sid)
+            shutil.rmtree(new / "live", ignore_errors=True)
+            self._check(sid)
+            _swap_stems(new, stems)
+        finally:
+            shutil.rmtree(new, ignore_errors=True)
+        self._make_pitch(sid)
+        self._bump(sid, status="ready", progress=1.0, stage="Lista", error="")
+        self.notify({"type": "notice", "text": f"Separado de nuevo: {self.db.get_song(sid)['track'] or 'el tema'}"})
 
     def redo_lyrics(self, sid: int, **kw: Any) -> None:
         self._set(sid, stage="Buscando la letra de nuevo", progress=0.5)

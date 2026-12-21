@@ -1,5 +1,18 @@
 [
   {
+    "version": "3.7.0",
+    "fecha": "2026-12-21",
+    "titulo": "Elegí dónde se guarda, en qué formato y qué IA hace cada cosa",
+    "items": [
+      "Ajustes → Archivos: elegís la carpeta donde quedan las mezclas, las pistas y los cifrados, y la abrís desde ahí. Si no elegís ninguna, siguen en Música.",
+      "La mezcla que armaste se puede guardar en MP3 (256 o 320), WAV, FLAC, M4A u OGG. Se elige en Pausa → Mezcla, y al lado está el botón para abrir la carpeta.",
+      "Ajustes → Avanzado: elegís qué modelo de IA separa la voz, los coros y los instrumentos, y cuál escucha la letra. Los recomendados tienen una ★; los otros se bajan solos la primera vez que se usan y son para probar.",
+      "También en Avanzado: pasadas de la separación, placa de video o procesador, cuánta memoria de video queda libre, ver y borrar los modelos bajados, y volver a lo recomendado.",
+      "Opciones del tema → Separar de nuevo: rehace las pistas con los modelos elegidos sin tocar la letra ni los acordes. Si algo falla, quedan las de antes.",
+      "Los celulares conectados ya no reciben la ruta de las carpetas de esta computadora."
+    ]
+  },
+  {
     "version": "3.6.0",
     "fecha": "2026-12-21",
     "titulo": "Carpeta para sampler, repetir subiendo la velocidad y corregir los acordes",

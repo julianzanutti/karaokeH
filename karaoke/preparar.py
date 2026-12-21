@@ -187,11 +187,14 @@ def defaults(pc: dict) -> None:
 # ---------------------------------------------------------------- modelos
 def wanted() -> list[str]:
     """Los modelos que usa cualquier tema. El de coros y Whisper se bajan recién si hacen falta."""
+    from .prefs import CHOICES
+
     try:
-        fast = json.loads((settings.data_dir / "settings.json").read_text("utf-8")).get("separation") == "rapida"
+        p = json.loads((settings.data_dir / "settings.json").read_text("utf-8"))
     except (OSError, ValueError):
-        fast = False
-    return ["banda", "letra"] if fast else ["voz", "banda", "letra"]
+        p = {}
+    voice, band = (p.get(k) if p.get(k) in CHOICES[k] else d for k, d in (("ai_voice", "voz"), ("ai_band", "banda")))
+    return [band, "letra"] if p.get("separation") == "rapida" else [voice, band, "letra"]
 
 
 def models(say: Say) -> None:

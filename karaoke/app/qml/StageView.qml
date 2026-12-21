@@ -285,7 +285,10 @@ Item {
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Volumen"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Slide { width: Theme.px(440); to: 1.5; value: sv.pr.monitor_volume; onChanged: v => app.setPref("monitor_volume", v) } }
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Eco"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Slide { width: Theme.px(440); value: sv.pr.reverb; onChanged: v => app.setPref("reverb", v) } }
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Afinador"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Spin { width: Theme.px(440); size: 24; value: sv.pr.autotune; options: [{ v: "off", t: "Apagado" }, { v: "soft", t: "Suave" }, { v: "hard", t: "Robot" }]; onPicked: v => app.setPref("autotune", v) } }
-            Btn { text: "Guardar esta mezcla en MP3"; icon: 0xE74E; size: 24; onActivated: app.exportMix(sv.st.songInfo.id, sv.st.setupInfo.key || 0, sv.st.setupInfo.tempo || 1) }
+            Row { spacing: Theme.px(12)
+                Spin { width: Theme.px(300); size: 22; value: sv.pr.mix_format || "mp3"; options: [{ v: "mp3", t: "MP3" }, { v: "mp3_320", t: "MP3 a 320" }, { v: "wav", t: "WAV" }, { v: "flac", t: "FLAC" }, { v: "m4a", t: "M4A" }, { v: "ogg", t: "OGG" }]; onPicked: v => app.setPref("mix_format", v) }
+                Btn { text: "Carpeta"; icon: 0xE838; size: 22; onActivated: app.openOut("mix") } }
+            Btn { text: "Guardar esta mezcla"; icon: 0xE74E; size: 24; onActivated: app.exportMix(sv.st.songInfo.id, sv.st.setupInfo.key || 0, sv.st.setupInfo.tempo || 1) }
             Hints { items: [["lr", "Ajustar"], ["back", "Cerrar"]] }
         }
     }

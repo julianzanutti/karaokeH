@@ -58,7 +58,7 @@ Page {
                 }
             }
         }
-        T { anchors.horizontalCenter: parent.horizontalCenter; text: "Se puede cambiar cuando quieras desde arriba a la derecha."; size: 24; color: Theme.soft }
+        T { anchors.horizontalCenter: parent.horizontalCenter; text: "Se puede cambiar cuando quieras con el botón de arriba a la izquierda."; size: 24; color: Theme.soft }
     }
     Hints { items: p.hints; anchors { left: parent.left; leftMargin: Theme.px(64); bottom: parent.bottom; bottomMargin: Theme.px(28) } }
 }

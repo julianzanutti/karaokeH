@@ -283,7 +283,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
         threading.Thread(target=run, name="karaoke-arranque", daemon=True).start()
 
-    app = FastAPI(title="KaraokeH", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="KaraokeH", version=__version__, lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
     app.state.db, app.state.pipeline, app.state.room, app.state.settings = db, pipeline, room, s
     app.state.flags = state
 

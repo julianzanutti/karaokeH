@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
 
 from .config import ffmpeg_exe
 
@@ -239,6 +238,8 @@ def download_video(url: str, dest: Path, max_height: int = 1080) -> Path:
 
 
 def download_cover(vid: str, dest: Path) -> bool:
+    import httpx  # recién acá: httpx tarda ~0,15 s en cargar y no hace falta para arrancar
+
     for name in ("maxresdefault", "sddefault", "hqdefault"):  # la más grande que haya: se ve en una tele
         try:
             r = httpx.get(f"https://i.ytimg.com/vi/{vid}/{name}.jpg", timeout=10, follow_redirects=True)

@@ -126,7 +126,10 @@ class SongView(QSortFilterProxyModel):
         for x in self.app.songs_by_id.values():
             g = x.get("genre") or "Otros"
             n[g] = n.get(g, 0) + 1
-        return [{"v": "", "t": "Todos", "n": len(self.app.songs_by_id)}] + [
+        todos = [{"v": "", "t": "Todos", "n": len(self.app.songs_by_id)}]
+        if len(n) < 2:  # un solo género: «Todos 16 · Otros 16» repetía lo mismo
+            return todos
+        return todos + [
             {"v": g, "t": g, "n": c} for g, c in sorted(n.items(), key=lambda kv: (kv[0] == "Otros", -kv[1], kv[0]))]
     sorts = Property("QVariant", lambda s: [{"v": k, "t": v} for k, v in s.SORTS.items()], constant=True)
 

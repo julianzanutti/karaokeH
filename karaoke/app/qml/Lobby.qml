@@ -157,7 +157,7 @@ Page {
                 Repeater {
                     model: [["guide", "Voz"], ["drums", "Batería"], ["bass", "Bajo"], ["other", "Guitarras y teclados"], ["backing", "Coros"]].filter(x => x[0] !== "backing" || p.lb.hasBacking)
                     Row { required property var modelData; spacing: Theme.px(10)
-                        T { width: Theme.px(150); text: modelData[1]; size: 21; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight }
+                        T { width: Theme.px(150); text: modelData[1]; size: modelData[1].length > 12 ? 19 : 21; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; lineHeight: 0.9; elide: Text.ElideRight }  // «Guitarras y teclados» en dos renglones, no cortado
                         Slide { width: Theme.px(230); height: Theme.px(50); to: 1.5; value: pane.mx[modelData[0]] !== undefined ? pane.mx[modelData[0]] : 1; onChanged: v => p.lb.setStem(modelData[0], v) } }
                 }
             }

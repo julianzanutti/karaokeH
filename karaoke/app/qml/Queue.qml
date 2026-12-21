@@ -6,13 +6,11 @@ Page {
     Column {
         anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom; leftMargin: Theme.px(64); rightMargin: Theme.px(64) }
         spacing: Theme.px(22)
-        Row { spacing: Theme.px(20); height: Theme.px(80)
-            T { text: p.q.length ? "Los que siguen" : "La cola está vacía"; title: true; size: 56; anchors.verticalCenter: parent.verticalCenter }
+        Row { spacing: Theme.px(20); height: Theme.px(80); visible: p.q.length > 0
+            T { text: "Los que siguen"; title: true; size: 56; anchors.verticalCenter: parent.verticalCenter }
             Btn { preferred: true; visible: p.q.length > 0; text: "Empezar"; icon: 0xE768; primary: true; anchors.verticalCenter: parent.verticalCenter; onActivated: app.nextInQueue() }
             Btn { visible: p.q.length > 1; text: "Vaciar"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.ask("¿Vaciar la cola?", "Se sacan los " + p.q.length + " temas anotados.", "Vaciar", true, () => app.send({ type: "clear" })) } }
-        Column { visible: !p.q.length; spacing: Theme.px(22)
-            T { text: "Se anotan desde el celular, o desde «Temas» con el menú de cada tema."; size: 28; color: Theme.soft }
-            Btn { preferred: true; text: "Sumar celulares"; icon: 0xE8EA; primary: true; onActivated: ui.dialog("Phones") } }
+
         ListView {
             id: l
             width: parent.width; height: parent.height - Theme.px(190); clip: true; spacing: Theme.px(14); cacheBuffer: 2000; model: p.q.length
@@ -35,5 +33,20 @@ Page {
                     Btn { icon: 0xE711; onActivated: app.send({ type: "dequeue", qid: it.e.qid }) } }
             }
         }
+    }
+    // ---- cola vacía: al medio, con qué hacer
+    Column {
+        visible: !p.q.length
+        anchors.centerIn: parent; anchors.verticalCenterOffset: -Theme.px(40)
+        spacing: Theme.px(22)
+        Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: Theme.px(150); height: width; radius: width / 2; color: Theme.panel
+            Icon { anchors.centerIn: parent; code: 0xE8FD; size: 64; color: Theme.accent } }
+        T { anchors.horizontalCenter: parent.horizontalCenter; text: "La cola está vacía"; title: true; size: 52 }
+        T { anchors.horizontalCenter: parent.horizontalCenter; horizontalAlignment: Text.AlignHCenter; width: Theme.px(900); wrapMode: Text.WordWrap
+            text: "Cada uno anota su tema desde el celular (escaneando el QR), o desde «Temas» con las opciones de cada tema. Cuando la tele está libre, el siguiente arranca solo."; size: 27; color: Theme.soft }
+        Item { width: 1; height: Theme.px(6) }
+        Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: Theme.px(16)
+            Btn { preferred: true; text: "Sumar celulares"; icon: 0xE8EA; primary: true; onActivated: ui.dialog("Phones") }
+            Btn { text: "Elegir un tema"; icon: 0xE8D6; onActivated: ui.go("Songs") } }
     }
 }

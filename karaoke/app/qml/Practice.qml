@@ -15,6 +15,17 @@ Item {
     readonly property real t: st.t + st.lyricsOffset // tiempo del tema (los acordes no se corren con la letra)
     readonly property bool drums: inst === "bateria"
     readonly property color hot: Theme.gold
+    // cuántos pulsos faltan para el acorde que viene: un músico cuenta en tiempos, no en segundos
+    readonly property int beatsLeft: {
+        const b = cv.beats || [], to = nextSeg ? nextSeg.t - 0.06 : -1
+        if (!nextSeg || b.length < 8 || to <= t) return -1
+        let lo = 0, hi = b.length  // primer pulso después de ahora
+        while (lo < hi) { const m = (lo + hi) >> 1; if (b[m] <= t) lo = m + 1; else hi = m }
+        let n = 0
+        for (let i = lo; i < b.length && b[i] < to; i++) if (++n > 16) return -1
+        return n + 1
+    }
+    readonly property bool soon: beatsLeft === 1 || (beatsLeft < 0 && !!nextSeg && nextSeg.t - t < 0.5)
 
     // ---------------------------------------------------------------- arriba a la derecha: tono, tempo, compás
     Row {
@@ -62,9 +73,15 @@ Item {
         }
         Rectangle {
             visible: !!pv.nextSeg
-            width: Math.max(Theme.px(240), nx.implicitWidth + Theme.px(50)); height: Theme.px(pv.inst === "voz" ? 150 : 330); radius: Theme.px(30); color: "#a00b0711"; opacity: 0.85
+            width: Math.max(Theme.px(240), nx.implicitWidth + Theme.px(50)); height: Theme.px(pv.inst === "voz" ? 150 : 330); radius: Theme.px(30); color: "#a00b0711"
+            opacity: pv.soon ? 1 : 0.85
+            border.width: Theme.px(3); border.color: pv.soon ? "#5fb8ff" : "transparent"  // se prende justo antes del cambio
+            Behavior on border.color { ColorAnimation { duration: Theme.fast } }
             Column { anchors.centerIn: parent; spacing: Theme.px(4)
-                T { anchors.horizontalCenter: parent.horizontalCenter; text: pv.nextSeg ? "DESPUÉS · " + Math.max(0, pv.nextSeg.t - pv.t).toFixed(1) + " s" : ""; size: 19; color: Theme.soft }
+                T { anchors.horizontalCenter: parent.horizontalCenter
+                    text: !pv.nextSeg ? "" : pv.beatsLeft > 0 ? "DESPUÉS · " + (pv.beatsLeft === 1 ? "ya" : "en " + pv.beatsLeft + " tiempos")
+                                                             : "DESPUÉS · " + Math.max(0, pv.nextSeg.t - pv.t).toFixed(1) + " s"
+                    size: 19; color: pv.soon ? "#5fb8ff" : Theme.soft }
                 ChordShape { id: nx; visible: pv.inst !== "voz"; anchors.horizontalCenter: parent.horizontalCenter; instrument: pv.inst; lefty: app.prefsMap.lefty; shape: pv.nextSeg ? (pv.cv.shapes[pv.nextSeg.n] || { name: pv.nextSeg.n }) : null; unit: 0.8; dot: "#5fb8ff" }
                 T { visible: pv.inst === "voz"; anchors.horizontalCenter: parent.horizontalCenter; text: pv.nextSeg ? pv.nextSeg.n : ""; title: true; size: 64 }
             }

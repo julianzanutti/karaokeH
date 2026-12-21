@@ -1,5 +1,20 @@
 [
   {
+    "version": "3.5.0",
+    "fecha": "2026-12-20",
+    "titulo": "Ensayo más claro y una app más liviana",
+    "items": [
+      "Ensayo: el acorde que viene ahora se cuenta en tiempos del compás («en 3 tiempos», «ya»), como se cuenta en una banda, y su recuadro se prende justo antes del cambio para que no te agarre desprevenido.",
+      "Ensayo: en «Qué se escucha» se lee entero «Guitarras y teclados».",
+      "La ventana de novedades ya no repite dos veces la versión nueva.",
+      "La parte de IA arranca más rápido: no carga lo que no necesita hasta que hace falta.",
+      "La cola vacía explica cómo se anotan los temas y tiene a mano «Sumar celulares» y «Elegir un tema».",
+      "Si todos tus temas son del mismo género, ya no se repite el botón del género al lado de «Todos».",
+      "La pantalla de inicio dice bien dónde está el botón para cambiar entre Karaoke y Ensayo (arriba a la izquierda).",
+      "Los celulares conectados ya no ven la lista interna de funciones de la app: un poco más de privacidad en tu red."
+    ]
+  },
+  {
     "version": "3.4.0",
     "fecha": "2026-12-20",
     "titulo": "Pistas para tu DAW, cola de preparación y un Ensayo pensado para cada músico",

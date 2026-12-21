@@ -6,7 +6,7 @@ Dialog {
     id: n
     readonly property var hist: app.newsObj.history
     readonly property var cur: hist.find(x => x.version === app.newsObj.version) || hist[0] || ({ version: app.newsObj.version, titulo: "", items: [], fecha: "" })
-    readonly property var older: hist.filter(x => x !== cur)
+    readonly property var older: hist.filter(x => x.version !== cur.version)  // por versión: cada lectura de hist da objetos nuevos
     heading: "Novedades de la versión " + cur.version
     boxWidth: 1240
 

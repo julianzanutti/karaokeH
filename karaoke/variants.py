@@ -16,6 +16,8 @@ from typing import Callable
 
 from .config import ffmpeg_exe
 
+# sin ventana y con menos prioridad: se hace mientras suena otra velocidad y el sonido va primero
+QUIET = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 KEEP = 3  # variantes guardadas por tema (cada una pesa lo mismo que las pistas originales)
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -43,6 +45,8 @@ def make_variant(stems: Path, key: int, tempo: float,
         lock = _locks.setdefault(str(out), threading.Lock())
     with lock:
         sources = sorted(p for p in stems.glob("*.flac"))
+        if {"lead", "backing"} <= {p.stem for p in sources}:
+            sources = [p for p in sources if p.stem != "vocals"]  # no suena si están la voz principal y los coros
         if not sources:
             raise RuntimeError("El tema todavía no tiene las pistas separadas")
         if out.exists() and all((out / p.name).exists() for p in sources):
@@ -67,11 +71,11 @@ def make_variant(stems: Path, key: int, tempo: float,
                     af += ":formant=preserved"  # la voz guía no queda "de ardilla"
                 cmd = [ffmpeg_exe(), "-y", "-v", "error", "-i", str(src), "-af", af, "-sample_fmt", "s16",
                        "-c:a", "flac", str(dst)]
-                r = subprocess.run(cmd, capture_output=True, text=True)
+                r = subprocess.run(cmd, capture_output=True, text=True, creationflags=QUIET)
                 if r.returncode != 0 and "rubberband" in r.stderr.lower():
                     # ffmpeg sin rubberband (puede pasar en la Mac): tono por remuestreo, suena menos natural pero anda
                     cmd[cmd.index("-af") + 1] = simple_filter(pitch, tempo)
-                    r = subprocess.run(cmd, capture_output=True, text=True)
+                    r = subprocess.run(cmd, capture_output=True, text=True, creationflags=QUIET)
                 if r.returncode != 0:
                     raise RuntimeError(f"No se pudo cambiar el tono: {r.stderr.strip()[-300:]}")
             done[0] += 1

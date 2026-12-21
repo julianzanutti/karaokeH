@@ -247,8 +247,8 @@ Item {
         MouseArea { anchors.fill: parent; hoverEnabled: true }
         Column {
             anchors { left: parent.left; leftMargin: Theme.px(130); verticalCenter: parent.verticalCenter }
-            spacing: Theme.px(16); width: Theme.px(620)
-            T { text: "Pausa"; title: true; size: 110 }
+            spacing: Theme.px(sv.practicing ? 11 : 16); width: Theme.px(620)
+            T { text: "Pausa"; title: true; size: sv.practicing ? 80 : 110 }
             component Opt: Btn { width: parent.width; size: 31 }
             Opt { id: resume; text: "Seguir"; icon: 0xE768; primary: true; preferred: true; onActivated: sv.st.control("resume") }
             Opt { text: "Empezar de nuevo"; icon: 0xE72C; onActivated: sv.st.control("restart") }
@@ -256,6 +256,8 @@ Item {
             Spin { visible: sv.practicing; width: parent.width; size: 27; value: sv.st.setupInfo.tempo || 1; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: "Velocidad " + (t === 100 ? "normal" : t + " %") }); return a } onPicked: v => sv.st.control("tempo", v) }
             Opt { visible: sv.practicing; text: sv.st.metroOn ? "Apagar el metrónomo" : "Prender el metrónomo"; icon: 0xE916; onActivated: sv.st.control("metro") }
             Opt { visible: sv.practicing; text: sv.st.loopB > 0 ? "Dejar de repetir" : "Repetir esta parte"; icon: 0xE8EE; onActivated: { if (sv.st.loopB > 0) sv.st.control("loop_clear"); else sv.st.control("loop_section"); sv.st.control("resume") } }
+            Opt { visible: app.appMode === "ensayo"; text: "Practicar una parte…"; icon: 0xE8EE; onActivated: ui.dialog("Practicar") }
+            Opt { visible: sv.chordsOn && !!sv.st.chordView.ok || sv.practicing && (sv.st.chordView.beats || []).length > 0; text: "Corregir acordes y compás…"; icon: 0xE70F; onActivated: ui.dialog("Corregir") }
             Opt { visible: sv.chordsOn && (sv.st.chordView.sheet || []).length > 0; text: prac.showSheet ? "Ver los acordes" : "Ver el cifrado completo"; icon: 0xE8A5; onActivated: { prac.showSheet = !prac.showSheet; sv.st.control("resume") } }
             Spin { visible: !sv.practicing; width: parent.width; size: 27; options: [{ v: 0, t: "Letra " + (sv.st.lyricsOffset > 0 ? "+" : "") + sv.st.lyricsOffset.toFixed(1) + " s" }]; arrow: d => { if (d !== "left" && d !== "right") return false; app.sfx("tick"); sv.st.control("offset", d === "right" ? 0.1 : -0.1); return true } }
             Opt { visible: !sv.practicing; text: "Terminar y ver el puntaje"; icon: 0xE893; onActivated: sv.st.control("skip") }
@@ -283,6 +285,7 @@ Item {
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Volumen"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Slide { width: Theme.px(440); to: 1.5; value: sv.pr.monitor_volume; onChanged: v => app.setPref("monitor_volume", v) } }
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Eco"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Slide { width: Theme.px(440); value: sv.pr.reverb; onChanged: v => app.setPref("reverb", v) } }
             Row { spacing: Theme.px(14); T { width: Theme.px(218); text: "Afinador"; size: 24; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter } Spin { width: Theme.px(440); size: 24; value: sv.pr.autotune; options: [{ v: "off", t: "Apagado" }, { v: "soft", t: "Suave" }, { v: "hard", t: "Robot" }]; onPicked: v => app.setPref("autotune", v) } }
+            Btn { text: "Guardar esta mezcla en MP3"; icon: 0xE74E; size: 24; onActivated: app.exportMix(sv.st.songInfo.id, sv.st.setupInfo.key || 0, sv.st.setupInfo.tempo || 1) }
             Hints { items: [["lr", "Ajustar"], ["back", "Cerrar"]] }
         }
     }

@@ -29,12 +29,16 @@ Page {
             { k: "chord_names", t: "Nombre de los acordes", o: [["american", "Americano (C D E)"], ["latin", "Latino (Do Re Mi)"]], i: "Cómo se escriben los acordes en pantalla y en el cifrado." },
             { k: "chords_online", t: "Buscar el cifrado en internet", i: "En Ultimate Guitar (el más votado) y en LaCuerda. Se acomoda al tono y a los tiempos del tema. Apagado, los acordes se sacan solo del audio." },
             { k: "chords_in_karaoke", t: "Acordes al cantar", i: "Una línea con los acordes arriba de la letra, también en modo Voz: para cantar con la guitarra." },
-            { k: "count_in", t: "Cuenta antes de empezar", i: "Un compás de metrónomo al tempo del tema antes de arrancar, como en un ensayo." },
+            { k: "count_in", t: "Cuenta antes de empezar", i: "Metrónomo al tempo del tema antes de arrancar, como en un ensayo." },
+            { k: "count_bars", t: "Largo de la cuenta", o: [["1", "Un compás"], ["2", "Dos compases"]], i: "Para la cuenta del comienzo y la de cada vuelta." },
+            { k: "metronome_sound", t: "Sonido del metrónomo", o: [["click", "Clic"], ["madera", "Madera"], ["campana", "Campana"]], i: "El 1 del compás siempre suena más agudo." },
+            { k: "metronome_eighths", t: "Marcar las corcheas", i: "Un golpe suave entre pulso y pulso." },
             { k: "metronome_volume", t: "Volumen del metrónomo", min: 0, max: 1, i: "Suena aunque los sonidos de los menús estén apagados." },
             { k: "lefty", t: "Diagramas para zurdos", i: "Las cuerdas de la guitarra dibujadas al revés." },
-            { k: "loop_count_in", t: "Cuenta en cada vuelta", i: "Al repetir una parte, un compás de metrónomo antes de cada vuelta: da tiempo a volver a la posición." },
+            { k: "loop_count_in", t: "Cuenta en cada vuelta", i: "Al repetir una parte, la cuenta antes de cada vuelta: da tiempo a volver a la posición." },
             { k: "daw_auto", t: "Pistas para DAW de cada tema nuevo", i: "Al terminar de preparar un tema se guardan sus pistas separadas en WAV (Música → «KaraokeH - Pistas»), listas para Ableton, FL Studio, Logic o Reaper." },
             { k: "daw_midi", t: "Sumar los MIDI a las pistas", i: "Melodía de la voz con la letra, acordes, bajo y batería, al mismo tempo que las pistas." },
+            { k: "daw_sampler", t: "Sumar la carpeta para sampler", i: "Loops de 2 y 4 compases, golpes de batería, notas del bajo y frases de la voz, cortados y con el tempo en el nombre: se arrastran a Simpler, Slicex, MPC, Kontakt o una SP-404." },
             { k: "_daw", t: "Pistas de todos los temas", b: "Guardar", i: "Las pistas separadas de todo lo que ya tenías, de a uno y de fondo." },
             { k: "_chords", t: "Acordes de todos los temas", b: "Sacar de nuevo", i: "Vuelve a buscar el cifrado y a sacar los acordes de todo lo que ya tenías, de a uno y de fondo." } ]],
         ["Voz y micrófonos", [
@@ -75,7 +79,7 @@ Page {
             { k: "lite_mode", t: "Modo liviano", i: "Sin partículas ni brillos, para PCs justas." },
             { k: "animations", t: "Animaciones", o: [["full", "Completas"], ["reduced", "Mínimas"]], i: "«Mínimas» saca los movimientos de los menús." },
             { k: "bg_animated", t: "Fondo animado", i: "Las luces que se mueven detrás de los menús." } ]],
-        [Theme.win ? "Esta PC" : "Esta Mac", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_news", t: "Novedades (versión " + app.newsObj.version + ")", b: "Ver", i: "Qué cambió en cada versión. Aparecen solas la primera vez que abrís la app después de actualizar." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
+        [Theme.win ? "Esta PC" : "Esta Mac", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_news", t: "Novedades (versión " + app.newsObj.version + ")", b: "Ver", i: "Qué cambió en cada versión. Aparecen solas la primera vez que abrís la app después de actualizar." }, { k: "_diag", t: "Datos para pedir ayuda", b: "Copiar", i: "Copia la versión, la placa de video, los ajustes y los últimos avisos, sin tu nombre ni tus carpetas. Pegalo en un mensaje si algo no anda. Puede traer nombres de temas." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
     ]
     function opened() { app.refreshDevices(); app.call("GET", "/api/storage", {}, r => { if (p) p.storage = r }) }
     function closed() { app.testMics(false) }
@@ -83,7 +87,8 @@ Page {
     function press(k) {
         if (k === "_chords") app.call("POST", "/api/chords/all", {}, r => { if (r) app.toast("Sacando los acordes de " + r.queued + " temas, de fondo") })
         else if (k === "_backing") app.call("POST", "/api/backing/all", {}, r => { if (r) app.toast(r.queued ? "Separando los coros de " + r.queued + " temas" : "Ya están todos") })
-        else if (k === "_daw") app.call("POST", "/api/daw/all", { midi: !!p.pr.daw_midi }, r => { if (r) app.toast("Guardando las pistas de " + r.queued + " temas en " + r.folder) })
+        else if (k === "_daw") app.call("POST", "/api/daw/all", { midi: !!p.pr.daw_midi, sampler: !!p.pr.daw_sampler }, r => { if (r) app.toast("Guardando las pistas de " + r.queued + " temas en " + r.folder) })
+        else if (k === "_diag") app.copyDiagnostics()
         else if (k === "_folder") app.openFolder("")
         else if (k === "_update") app.newsObj.press()
         else if (k === "_news") ui.dialog("Novedades")

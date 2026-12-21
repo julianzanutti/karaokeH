@@ -15,7 +15,7 @@ from PySide6.QtCore import (Property, QAbstractListModel, QModelIndex, QObject, 
                             Signal, Slot)
 from PySide6.QtQml import QJSValue
 
-from .. import __version__
+from .. import __version__, correcciones, teoria
 from ..config import Settings
 from ..prefs import DEFAULTS
 from . import juego as J
@@ -24,7 +24,7 @@ from .escenario import Loader, Stage
 from .mandos import Pads
 from .microfonos import Mics, parse
 from .motor import Motor
-from .musico import INSTRUMENTS, Chords, practice_mix
+from .musico import INSTRUMENTS, Chords, lyric_sections, practice_mix
 from .novedades import News
 
 log = logging.getLogger("karaoke.app")
@@ -40,6 +40,18 @@ def plain(s: str) -> str:
 def fmt_time(s: float) -> str:
     s = max(0, int(s or 0))
     return f"{s // 60}:{s % 60:02d}"
+
+
+def scrub(text: str) -> str:
+    """Saca lo personal de un texto para compartir: carpetas del usuario, correos y direcciones de la red de la casa."""
+    for sep in ("\\", "/", "\\\\"):
+        home = str(Path.home()).replace("\\", sep)
+        text = re.sub(re.escape(home), "~", text, flags=re.I)
+    text = re.sub(r"(?i)\b[a-z]:(\\+|/)[^\s'\",)]+", "<carpeta>", text)
+    text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<correo>", text)
+    text = re.sub(r"\b(?!127\.)\d{1,3}(\.\d{1,3}){3}\b", "<ip>", text)
+    user = Path.home().name
+    return re.sub(rf"\b{re.escape(user)}\b", "<usuario>", text, flags=re.I) if len(user) > 2 else text
 
 
 def unwrap(v: Any) -> Any:
@@ -458,6 +470,7 @@ class Lobby(QObject):
         v = ch.view()
         return {"ok": ch.ok, "state": "ok", "key": v["key"], "bpm": v["bpm"], "shapes": list(v["shapes"].values())[:8],
                 "source": v["source"], "suggestedCapo": int((data.get("sheet") or {}).get("capo") or 0),
+                "easyCapo": teoria.easy_capo([s["n"] for s in ch.segs if s["n"] != "N"], ch.shift),
                 "count": len(v["shapes"])}
 
     def _warn(self) -> list[str]:
@@ -695,6 +708,7 @@ class App(QObject):
         self.daw: dict[str, Any] = {}  # la exportación de pistas en curso: {sid, p, text, folder}
         self.proc: dict[str, Any] = {"order": [], "held": [], "hold_all": False, "current": None, "step": "", "waits": {}}
         self.sound_ok = False
+        self.open_files = True  # abrir lo que se guarda con el programa de la PC (las pruebas lo apagan)
 
         self.motor = Motor()
         self.api = Api(port, self)
@@ -716,6 +730,11 @@ class App(QObject):
         self.pads.action.connect(self.action)
         self.pads.changed.connect(self._pads)
         self.stage.finished.connect(lambda _: self._after_song())
+        self._gone_t = QTimer(self)  # un celular que se corta un segundo y vuelve no merece un cartel
+        self._gone_t.setSingleShot(True)
+        self._gone_t.setInterval(2500)
+        self._gone_t.timeout.connect(self._phones_gone)
+        self.mics.lost.connect(lambda _: self._gone_t.start())
         self._mix_t = QTimer(self)
         self._mix_t.setSingleShot(True)
         self._mix_t.setInterval(80)
@@ -868,9 +887,9 @@ class App(QObject):
     dawChanged = Signal()
     dawState = Property("QVariant", lambda s: s.daw, notify=dawChanged)
 
-    @Slot(int, bool)
-    def exportDaw(self, sid: int, midi: bool) -> None:
-        """Guardar las pistas separadas (y los MIDI si se pide) para abrirlas en Ableton o cualquier DAW."""
+    @Slot(int, bool, bool)
+    def exportDaw(self, sid: int, midi: bool, sampler: bool) -> None:
+        """Guardar las pistas separadas (y los MIDI o la carpeta para sampler si se piden) para abrirlas en Ableton o cualquier DAW."""
         self.daw = {"sid": sid, "p": 0.0, "text": "Empezando", "folder": "", "error": ""}
         self.dawChanged.emit()
 
@@ -883,7 +902,43 @@ class App(QObject):
             self.daw = {**self.daw, "sid": sid, "error": e or "No se pudieron guardar"}
             self.dawChanged.emit()
 
-        self.api("POST", f"/api/songs/{sid}/daw", {"midi": midi}, ok, err)
+        self.api("POST", f"/api/songs/{sid}/daw", {"midi": midi, "sampler": sampler}, ok, err)
+
+    @Slot(int, int, float)
+    def exportMix(self, sid: int, key: int, tempo: float) -> None:
+        """Un MP3 con la mezcla que se está escuchando."""
+        self.toast("Guardando el MP3…")
+        self.api("POST", f"/api/songs/{sid}/mix", {"mix": {k: v for k, v in self.mix.items() if k != "preset"},
+                                                   "key": key, "tempo": tempo},
+                 lambda v: self.toast(f"Guardado en Música: {Path(v['file']).name}"))
+
+    @Slot(int, int, int)
+    def savePdf(self, sid: int, key: int, capo: int) -> None:
+        """El cifrado en PDF, y lo abre."""
+        from PySide6.QtGui import QDesktopServices
+
+        from . import cifrado
+        from ..daw import safe_name
+
+        def got(d: dict) -> None:
+            s = self.songs_by_id.get(sid) or {}
+            name, artist = s.get("track") or s.get("title") or "Tema", s.get("artist") or ""
+            ch = Chords(d.get("acordes"), key, capo, self.prefs.get("chord_names") == "latin",
+                        lyric_sections(d["lines"], float(s.get("duration") or 0), J.chorus_set(d["lines"])))
+            music = Path.home() / "Music"
+            out = (music if music.exists() else Path.home()) / "KaraokeH - Cifrados" / \
+                (safe_name(f"{artist} - {name}" if artist else name) + (f" ({key:+d})" if key else "") + ".pdf")
+            try:
+                cifrado.save(out, name, artist, ch, d["lines"], float(s.get("lyrics_offset") or 0),
+                             "Menlo" if sys.platform == "darwin" else "Consolas")
+            except (RuntimeError, OSError) as e:
+                self.toast(f"No se pudo guardar el PDF: {e}")
+                return
+            self.toast(f"Guardado en Música: {out.name}")
+            if self.open_files:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+
+        self.detail(sid, got, fresh=True)
 
     @Slot(str, int)
     def procAction(self, action: str, sid: int) -> None:
@@ -1041,7 +1096,7 @@ class App(QObject):
                 return {}
 
         lines, pitch = read("lyrics.json").get("lines") or [], read("pitch.json") or None
-        acordes = read("acordes.json") or None
+        acordes = correcciones.load(folder)
         ch = sorted(J.chorus_set(lines))
         old = self._details.get(sid, {})
         d = {"info": self.files(sid), "lines": lines, "pitch": pitch, "scores": old.get("scores", []),
@@ -1133,7 +1188,7 @@ class App(QObject):
             for k, v in m["options"].items():
                 if k not in self._mix_out:
                     self.mix[k] = v
-            self.motor.mix(self.mix)
+            self.push_mix()
             self.roomChanged.emit()
             now = m.get("now")
             if now and now.get("song") and self.stage.state == "off" and now["qid"] != self.stage.last_qid:
@@ -1175,6 +1230,13 @@ class App(QObject):
         elif kind == "variant" and self.loader.key and self.loader.key[0] == m["song_id"]:
             self.loader.progress.emit(0.5 * m["p"], "Cambiando el tono" if m["key"] else "Cambiando la velocidad")
 
+    def _phones_gone(self) -> None:
+        if self.stage.state not in ("playing", "paused", "count"):
+            return
+        for p in self.stage.players:
+            if parse(p["source"])[0] == "phone" and p["source"] not in self.mics.voices:
+                self.toast(f"Se cortó el celular de {p['name']}. Si lo vuelve a abrir, sigue solo.")
+
     def _after_song(self) -> None:
         self.roomChanged.emit()
 
@@ -1193,10 +1255,13 @@ class App(QObject):
             self.save_local()
             self.modeChanged.emit()
 
+    def push_mix(self) -> None:
+        self.motor.mix({**self.mix, "master": 0.0} if self.stage.practice.hush else self.mix)
+
     def set_mix(self, o: dict[str, Any]) -> None:
         self.mix.update(o)
         self._mix_out.update(o)
-        self.motor.mix(self.mix)
+        self.push_mix()
         self._mix_t.start()
         self.roomChanged.emit()
 
@@ -1375,6 +1440,27 @@ class App(QObject):
     def redoChords(self, sid: int, url: str, offline: bool) -> None:
         self.api("POST", f"/api/songs/{sid}/chords", {"url": url, "offline": offline},
                  lambda _: self.toast("Sacando los acordes de nuevo…"))
+
+    @Slot()
+    def copyDiagnostics(self) -> None:
+        """Versión, equipo, ajustes y los últimos avisos, sin el nombre de usuario ni las carpetas de la PC."""
+        import platform
+
+        from PySide6.QtGui import QGuiApplication
+
+        i, logs = self.info, self.s.data_dir / "logs"
+        out = [f"KaraokeH {__version__} · {platform.platform()}",
+               f"Placa: {i.get('gpu_name') or 'sin NVIDIA'} {i.get('vram_gb') or ''} GB · {len(self.songs_by_id)} temas",
+               "Ajustes cambiados: " + json.dumps({k: v for k, v in self.prefs.items() if DEFAULTS.get(k) != v},
+                                                  ensure_ascii=False)]
+        for name in ("pantalla.anterior.log", "pantalla.log", "cerebro.log"):
+            try:
+                tail = (logs / name).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+            except OSError:
+                continue
+            out += ["", f"--- {name}", *tail]
+        QGuiApplication.clipboard().setText(scrub("\n".join(out)))
+        self.toast("Copiado: pegalo en un mensaje")
 
     @Slot(str, result=str)
     def qr(self, target: str) -> str:

@@ -64,16 +64,18 @@ Item {
         anchors { top: cs.showName ? nm.bottom : parent.top; topMargin: Theme.px(8 * cs.unit); horizontalCenter: parent.horizontalCenter }
         readonly property var on: cs.shape && cs.shape.piano ? cs.shape.piano : []
         readonly property int lo: on.length ? Math.floor(Math.min(...on) / 12) * 12 : 0
-        readonly property real ww: Theme.px(22 * cs.unit)
-        width: ww * 14; height: Theme.px(110 * cs.unit)
+        // un acorde con el bajo cambiado puede ocupar más de dos octavas: se dibujan tres, más angostas
+        readonly property int keys: on.length && Math.max(...on) >= lo + 24 ? 21 : 14
+        readonly property real ww: Theme.px(308 * cs.unit) / keys
+        width: ww * keys; height: Theme.px(110 * cs.unit)
         function lit(k) { return on.indexOf(k) >= 0 }
         readonly property var whites: [0, 2, 4, 5, 7, 9, 11]
-        Repeater { model: 14; Rectangle {
+        Repeater { model: pn.keys; Rectangle {
             required property int index
             readonly property int k: pn.lo + Math.floor(index / 7) * 12 + pn.whites[index % 7]
             x: index * pn.ww; width: pn.ww - Theme.px(2); height: pn.height; radius: Theme.px(4)
             color: pn.lit(k) ? cs.dot : "#f4f0fa" } }
-        Repeater { model: 14; Rectangle {
+        Repeater { model: pn.keys; Rectangle {
             required property int index
             readonly property int n: pn.whites[index % 7]
             readonly property int k: pn.lo + Math.floor(index / 7) * 12 + n + 1

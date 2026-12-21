@@ -54,6 +54,8 @@ mando, teclado, mouse o desde el celular.
   alineadas a la grilla y con el tempo en el nombre, listas para Ableton Live, FL Studio, Logic, Reaper o Cubase. Si
   querés, también en MIDI (melodía con la letra, acordes, bajo y batería). De a un tema, de todos, o sola con cada tema
   nuevo.
+- **Carpeta para sampler** (Simpler, Slicex, MPC, Kontakt, SP-404…): loops de 2 y 4 compases, golpes de batería sueltos,
+  notas del bajo y frases de la voz, cortados y con el tempo o la nota en el nombre.
 - **Cola de preparación** (botón de arriba o F4, desde cualquier pantalla): los temas se preparan de a uno, enteros
   (audio, voz, letra, instrumentos y acordes), así una PC justa no se traba. Se ordenan, se pausan, se cancelan, se
   reintentan y se elige cómo se preparan.
@@ -69,13 +71,18 @@ acorde viene y cuántos tiempos faltan para el cambio. Al preparar un tema se el
 - **Qué se escucha**: voz, batería, bajo, guitarras y teclados, y coros, cada uno con su volumen. Al elegir el
   instrumento se baja solo el tuyo. También hay mezclas listas: *Solo batería*, *Batería y bajo*, *Sin bajo*…
 - **Tono y cejilla**: al cambiar el tono los acordes se transportan; con cejilla se muestran las formas que se tocan.
-- **Batería**: los 4 pulsos del compás bien grandes, el número de compás, las partes del tema y el tempo.
+- **Batería**: los pulsos del compás bien grandes, el número de compás, las partes del tema y el tempo.
 - **Cada músico ensaya distinto**: la batería arranca con metrónomo y sin la batería original; el bajo, sin el bajo y
   con el bombo más adelante; guitarra y teclado, con sus formas. Lo que cada uno deja en un tema (tono, velocidad,
   cejilla, desde dónde, metrónomo) se recuerda por tema y por instrumento: el cantante puede tenerlo un tono abajo y el
   guitarrista en el original sin pisarse.
 - **Repetir una parte con cuenta**: antes de cada vuelta suena un compás de metrónomo para volver a la posición, y se
   ve en qué vuelta vas.
+- **Subir la velocidad de a poco**: elegís una parte, arranca al 70 % y sube 5 % cada tantas vueltas hasta el tempo real.
+  También **pregunta y respuesta** (una vuelta suena, la otra la tocás solo con el metrónomo) y partes guardadas con nombre.
+- **Corregir lo que salió mal**: un acorde o todos los iguales, el compás (de 2 a 7), dónde cae el 1 y el pulso. Queda
+  guardado en el tema.
+- **Para llevar**: el cifrado en PDF, en tu tono, y la mezcla que armaste (sin tu instrumento, más lenta…) en MP3.
 - **Notas del ensayo** por tema («en el puente baja», «cejilla 3»), a la vista mientras tocás.
 - Cifrado americano (C D E) o latino (Do Re Mi), diagramas para zurdos: en Ajustes → Músicos.
 

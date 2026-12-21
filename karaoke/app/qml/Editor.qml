@@ -9,11 +9,12 @@ Page {
     property var lines: []
     property int rev: 0 // cambia con cada edición: refresca los renglones
     property bool dirty: false
+    property bool words: false // cambió la letra (y no solo los nombres de las partes)
     property real from: -1 // desde dónde se está escuchando
     property real pos: -1
     readonly property var names: (raw.options || {}).part_names || ["Voz 1", "Voz 2"]
     function opened() { load() }
-    function load() { app.songDetail(sid, d => { if (!p) return; p.lines = d.lines; p.dirty = false; p.rev++ }) }
+    function load() { app.songDetail(sid, d => { if (!p) return; p.lines = d.lines; p.dirty = p.words = false; p.rev++ }) }
     function closed() { app.previewStop() }
     function refresh() { s = app.songInfo(sid); raw = app.songRaw(sid) }
     Connections { target: app; function onBusyChanged() { if (p && app.songs.rowOf(p.sid) >= -1) p.refresh() } }
@@ -22,20 +23,23 @@ Page {
         if (a === "start" && dirty) { save(); return true }
         return false
     }
-    function touch() { dirty = true; rev++ }
+    function touch() { dirty = words = true; rev++ }
     function shift(i, d) {
         const r = v => Math.max(0, Math.round((v + d) * 1000) / 1000), l = lines[i]
         l.start = r(l.start); l.end = Math.max(l.start, r(l.end))
         for (const w of l.words) { w.start = r(w.start); w.end = Math.max(w.start, r(w.end)) }
     }
+    function rename() { if ((pa.text.trim() || "Voz 1") !== names[0] || (pb.text.trim() || "Voz 2") !== names[1]) dirty = true }
     function save() {
+        const two = [pa.text.trim() || "Voz 1", pb.text.trim() || "Voz 2"]
+        if (two[0] !== names[0] || two[1] !== names[1]) patch({ options: { part_names: two } })
+        if (!words) { dirty = false; app.sfx("great"); app.toast("Guardado"); return }
         for (const l of lines) { // mismas palabras: mismos tiempos; si cambió la cantidad, se reparten según su largo
             const ws = l.text.split(/\s+/).filter(x => x)
             if (ws.length === l.words.length) ws.forEach((w, k) => l.words[k].w = w)
             else { const tot = ws.reduce((n, w) => n + w.length + 1, 0) || 1, span = Math.max(0.2, l.end - l.start); let t = l.start; l.words = ws.map(w => { const d = span * (w.length + 1) / tot, o = { w: w, start: t, end: t + d * 0.92 }; t += d; return o }) }
         }
         app.call("PUT", "/api/songs/" + sid + "/lyrics", { lines: lines }, (r, e) => { if (!p || e) return; app.sfx("great"); app.toast("Letra guardada"); app.forget(sid); p.load() })
-        if (tab === "partes") patch({ options: { part_names: [pa.text.trim() || "Voz 1", pb.text.trim() || "Voz 2"] } })
     }
     function patch(b) { app.call("PATCH", "/api/songs/" + sid, b, () => { if (p) p.refresh() }) }
     function redo(body) { ui.ask("¿Rehacer la letra?", "La letra actual (y las partes del dueto) se reemplazan.", "Rehacer", true, () => app.call("POST", "/api/songs/" + p.sid + "/lyrics", body, (r, e) => { if (!e) app.toast("Rehaciendo la letra: te aviso cuando esté") })) }
@@ -72,7 +76,7 @@ Page {
         Row { visible: p.tab === "partes"; spacing: Theme.px(12)
             Repeater { model: [["stanza", "Por estrofas"], ["register", "Grave / aguda"], ["line", "Línea por línea"], ["chorus", "Estribillo juntos"], ["clear", "Sin partes"]]
                 Btn { required property var modelData; size: 23; text: modelData[1]; onActivated: { const ps = modelData[0] === "clear" ? null : app.autoParts(p.lines, modelData[0], p.sid); p.lines.forEach((l, i) => { if (ps) l.part = ps[i]; else delete l.part }); p.touch() } } }
-            Field { id: pa; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[0] } Field { id: pb; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[1] } }
+            Field { id: pa; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[0]; onTextChanged: p.rename() } Field { id: pb; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[1]; onTextChanged: p.rename() } }
     }
     ListView {
         id: lv

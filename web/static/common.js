@@ -63,7 +63,8 @@ export function connectRoom(onMessage, onStatus = () => {}) {
     ws.onopen = () => {
       retry = 500;
       onStatus(true);
-      while (pending.length) ws.send(pending.shift());
+      // lo que se tocó hace rato no vale: "pausa" o "cantar ahora" ejecutado un minuto después molesta
+      for (const p of pending.splice(0)) if (Date.now() - p.t < 8000) ws.send(p.data);
     };
     ws.onmessage = (e) => onMessage(JSON.parse(e.data));
     ws.onclose = () => {
@@ -77,7 +78,7 @@ export function connectRoom(onMessage, onStatus = () => {}) {
     send(msg) {
       const data = JSON.stringify(msg);
       if (ws && ws.readyState === 1) ws.send(data);
-      else pending.push(data);
+      else pending.push({ data, t: Date.now() });
     },
     open: () => !!ws && ws.readyState === 1,
     // sonido: si la red no da abasto se descarta lo viejo (mejor un corte que ir cada vez más atrasado)

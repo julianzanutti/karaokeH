@@ -8,7 +8,7 @@ const MODES = {
   versus: { label: "⚔️ Batalla", d: "Todos todo, gana el mejor" },
   relay: { label: "🔁 Pasar el micro", d: "Por turnos" },
 };
-const GCOLORS = { Cumbia: "#ff8a3d", Cuarteto: "#ff3df2", "Romántica": "#ff3d7f", "Pop latino": "#3dd6ff", "Rock nacional": "#b43dff", Rock: "#9d7bff", Pop: "#5dc8ff", Tropical: "#ffd23d", Ranchera: "#5dff9b", Folklore: "#d9a45d", Tango: "#e0e0e0" };
+const GCOLORS = { Cumbia: "#ff8a3d", Cuarteto: "#ff3df2", "Romántica": "#ff3d7f", "Pop latino": "#3dd6ff", "Rock nacional": "#b43dff", Rock: "#9d7bff", Pop: "#5dc8ff", Tropical: "#ffd23d", Ranchera: "#5dff9b", Folklore: "#d9a45d", Tango: "#e0e0e0", "Reggaetón": "#3dffb4", "Electrónica": "#4dffea", Infantil: "#ffb3d9" };
 const S = { me: JSON.parse(localStorage.me || "null"), songs: [], players: [], room: { queue: [], now: null, options: {}, ranking: [] }, filter: "all", genre: "", q: "", info: {} };
 const plain = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const genreOf = (s) => s.genre || "Otros";
@@ -27,7 +27,7 @@ $("#sheetModal").addEventListener("click", (e) => { if (e.target.id === "sheetMo
 async function askName(then) {
   const [players, avatars] = await Promise.all([api("/api/players").catch(() => []), api("/api/avatars").catch(() => [])]);
   S.players = players;
-  let av = S.me?.avatar || avatars[Math.floor(Math.random() * avatars.length)] || "🎤";
+  let av = S.me?.avatar || avatars[Math.floor(Math.random() * avatars.length)] || "🎤", touched = false;
   sheet(`<form id="nameForm" style="display:flex;flex-direction:column;gap:12px"><h2>¿Cómo te llamás?</h2>
     <p>Así sabemos quién canta cada tema y quién va ganando.</p>
     ${players.length ? `<div class="known">${players.map((p) => `<button type="button" data-n="${esc(p.name)}" style="background:${p.color};color:#111">${esc(p.avatar || "")} ${esc(p.name)}</button>`).join("")}</div><p>…o uno nuevo:</p>` : ""}
@@ -37,7 +37,7 @@ async function askName(then) {
   $("#sheet").onclick = (e) => {
     const n = e.target.closest("[data-n]"), a = e.target.closest("[data-av]");
     if (n) { $("#nameInput").value = n.dataset.n; $("#nameForm").requestSubmit(); }
-    if (a) { av = a.dataset.av; $$("[data-av]").forEach((x) => x.classList.toggle("on", x === a)); }
+    if (a) { av = a.dataset.av; touched = true; $$("[data-av]").forEach((x) => x.classList.toggle("on", x === a)); }
   };
   $("#nameForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -46,7 +46,7 @@ async function askName(then) {
     try {
       let p = await api("/api/players", { method: "POST", body: { name } });
       const isKnown = players.some((x) => x.id === p.id);
-      if (!isKnown || e.submitter) p = await api(`/api/players/${p.id}`, { method: "PATCH", body: { avatar: av } }).catch(() => p);
+      if (!isKnown || touched) p = await api(`/api/players/${p.id}`, { method: "PATCH", body: { avatar: av } }).catch(() => p);
       S.me = p;
       localStorage.me = JSON.stringify(S.me);
       closeSheet();

@@ -143,10 +143,11 @@ Page {
             }
             Flow {
                 visible: p.lb.instrument !== "bateria" && pane.ci.state === "ok"
-                width: parent.width; spacing: Theme.px(12); height: Theme.px(p.lb.instrument === "guitarra" ? 156 : 116); clip: true
+                width: parent.width; spacing: Theme.px(12); height: Theme.px(p.lb.instrument === "guitarra" ? 156 : 104); clip: true
                 Repeater { model: pane.ci.shapes || []; ChordShape { required property var modelData; shape: modelData; instrument: p.lb.instrument; unit: 0.56; lefty: app.prefsMap.lefty } }
             }
             T { visible: (pane.ci.suggestedCapo || 0) > 0 && p.lb.instrument === "guitarra" && (p.o.capo || 0) === 0; text: "El cifrado original se toca con cejilla en el " + pane.ci.suggestedCapo + ": elegila a la derecha para ver esas formas."; size: 21; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap }
+            T { visible: !((pane.ci.suggestedCapo || 0) > 0) && (pane.ci.easyCapo || 0) > 0 && p.lb.instrument === "guitarra" && (p.o.capo || 0) === 0; text: "Con cejilla en el " + pane.ci.easyCapo + " sale casi todo con acordes abiertos."; size: 21; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap }
             Row { spacing: Theme.px(16)
                 T { text: "Qué se escucha"; title: true; size: 30; anchors.verticalCenter: parent.verticalCenter }
                 Btn { text: "Como venía"; size: 19; onActivated: p.lb.resetStems() }

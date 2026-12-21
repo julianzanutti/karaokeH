@@ -39,14 +39,16 @@ Item {
         Chip { visible: !!pv.cv.bpm; text: Math.round(pv.cv.bpm * (pv.st.setupInfo.tempo || 1)) + " bpm" + ((pv.st.setupInfo.tempo || 1) !== 1 ? "  (" + Math.round((pv.st.setupInfo.tempo || 1) * 100) + " %)" : "") }
         Chip { visible: (pv.st.setupInfo.capo || 0) > 0 && pv.inst === "guitarra"; text: "Cejilla " + pv.st.setupInfo.capo }
         Chip { visible: pv.st.metroOn; text: "Metrónomo"; tint: Qt.alpha(Theme.cyan, 0.7) }
+        Chip { visible: pv.st.trainer.to !== undefined; text: "Sube hasta " + Math.round((pv.st.trainer.to || 1) * 100) + " %"; tint: Qt.alpha(Theme.gold, 0.45) }
+        Chip { visible: pv.st.asking; text: pv.st.hushed ? "Te toca a vos" : "Escuchá"; tint: pv.st.hushed ? Qt.alpha(Theme.accent, 0.85) : Qt.alpha(Theme.cyan, 0.6) }
         Chip { visible: pv.st.loopB > 0; text: pv.st.loopPass > 0 ? "Repitiendo · vuelta " + (pv.st.loopPass + 1) : "Repitiendo"; tint: Qt.alpha(Theme.green, 0.6) }
     }
-    Row { // los 4 pulsos del compás
+    Row { // los pulsos del compás
         id: beats
         visible: pv.st.practicing && (pv.cv.bars || []).length > 0
         anchors { right: parent.right; top: info.bottom; rightMargin: Theme.px(56); topMargin: Theme.px(16) }
         spacing: Theme.px(pv.drums ? 22 : 12)
-        Repeater { model: 4; Rectangle {
+        Repeater { model: pv.cv.meter || 4; Rectangle {
             required property int index
             readonly property bool on: pv.st.beat === index
             width: Theme.px(pv.drums ? 74 : 26); height: width; radius: width / 2
@@ -135,7 +137,7 @@ Item {
             }
             Repeater { // partes del tema
                 model: pv.cv.sections || []
-                T { required property var modelData; x: modelData.t * lane.pps + Theme.px(6); y: Theme.px(2); text: modelData.n; size: 16; color: Theme.gold }
+                T { required property var modelData; x: (modelData.t + pv.st.lyricsOffset) * lane.pps + Theme.px(6); y: Theme.px(2); text: modelData.n; size: 16; color: Theme.gold }
             }
             Rectangle { // repetir de A a B
                 visible: pv.st.loopA >= 0

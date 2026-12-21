@@ -54,6 +54,8 @@ def emissions(audio: np.ndarray, models_dir: Path, device: str = "auto", chunk_s
             logits = model(x)[0].float()
             f0 = (start - a0) // HOP
             outs.append(logits[f0:f0 + n])
+        if not outs:
+            raise ValueError("audio demasiado corto para alinear")
         logits = torch.cat(outs)
         star = torch.zeros((logits.shape[0], 1), device=logits.device)  # comodín: gana solo si nada es claro
         return torch.log_softmax(torch.cat([logits, star], 1), dim=1).cpu().numpy()
@@ -143,5 +145,8 @@ def align_words(voice: np.ndarray, lines: list[str], models_dir: Path, device: s
 
 def confidence(words: list[list[dict[str, Any]]]) -> float:
     """Qué tan segura quedó la alineación (mediana de las palabras de 3 letras o más; 0 = perfecta)."""
-    v = [w["conf"] for ln in words for w in ln if "conf" in w and len(romanize(w["w"])) >= 3]
-    return float(np.median(v)) if len(v) >= 8 else 0.0
+    every = [w for ln in words for w in ln if "conf" in w]
+    v = [w["conf"] for w in every if len(romanize(w["w"])) >= 3]
+    if len(v) < 8:  # letra cortita: se mira con lo que haya (antes daba "perfecta" sin mirar nada)
+        v = [w["conf"] for w in every]
+    return float(np.median(v)) if v else -9.0

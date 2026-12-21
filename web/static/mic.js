@@ -5,7 +5,7 @@ import { $, api, esc, connectRoom } from "./common.js";
 
 const qs = new URLSearchParams(location.search);
 let me = null;
-let ctx = null, an = null, buf = null, timer = 0, wake = null, stream = null, muted = false;
+let ctx = null, an = null, buf = null, timer = 0, wake = null, stream = null, muted = false, sending = false;
 
 function status(t) {
   $("#status").textContent = t;
@@ -60,8 +60,16 @@ async function start() {
   try { wake = await navigator.wakeLock?.request("screen"); } catch {}
   clearInterval(timer);
   timer = setInterval(loop, 40);
-  await ctx.audioWorklet.addModule("/static/micpcm.worklet.js");
-  const node = new AudioWorkletNode(ctx, "micpcm", { numberOfOutputs: 0 });
+  let node;
+  try {
+    await ctx.audioWorklet.addModule("/static/micpcm.worklet.js");
+    node = new AudioWorkletNode(ctx, "micpcm", { numberOfOutputs: 0 });
+  } catch (e) {
+    console.warn("micrófono:", e);
+    audioStatus();
+    return;
+  }
+  sending = true;
   src.connect(node);
   node.port.onmessage = (e) => {
     if (muted) return;
@@ -83,6 +91,11 @@ function setMuted(m) {
 
 function audioStatus() {
   if (!an) return;
+  if (!sending) {
+    $("#aud").textContent = "⚠️ Tu voz no está llegando";
+    $("#aud").className = "aud off";
+    return status("Este navegador no pudo mandar el sonido. Recargá la página o probá con Chrome.");
+  }
   const ok = room.open();
   $("#aud").textContent = muted ? "🔇 Silenciado" : ok ? "🔊 Tu voz sale por los parlantes" : "⏳ Reconectando…";
   $("#aud").className = `aud ${muted ? "off" : ok ? "ok" : ""}`;
@@ -145,7 +158,7 @@ function showLine(ln) {
 }
 
 document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState === "visible" && an && !wake) {
+  if (document.visibilityState === "visible" && an && (!wake || wake.released)) {
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
   }
 });

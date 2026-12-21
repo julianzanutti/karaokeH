@@ -62,7 +62,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
         return 1;
     }
     if (WaitForSingleObject(pi.hProcess, 8000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && code != 0) {
-        MessageBoxW(nullptr, L"KaraokeH se cerró al abrir.\n\nProbá con «Reparar KaraokeH» del menú Inicio.\nEl motivo queda en library\\logs\\pantalla.log.", L"KaraokeH", MB_ICONERROR);
+        bool inst = exists(dir + L"\\instalado");
+        std::wstring where = inst ? L"%LOCALAPPDATA%\\KaraokeH\\library\\logs" : L"library\\logs";
+        std::wstring text = std::wstring(L"KaraokeH se cerró al abrir.\n\n") + (inst ? L"Probá con «Reparar KaraokeH» del menú Inicio.\n" : L"")
+            + L"El motivo queda en " + where + L"\\pantalla.log.";
+        MessageBoxW(nullptr, text.c_str(), L"KaraokeH", MB_ICONERROR);
         return 1;
     }
     return 0;

@@ -46,8 +46,23 @@ def device(pref: str = "auto") -> str:
     return "cpu"
 
 
+def whole(path: Path) -> bool:
+    """¿El .safetensors está entero? Un corte de luz o un disco lleno dejan uno trunco, que antes fallaba para siempre.
+    Se compara el largo con lo que dice su propio encabezado (instantáneo: no se leen los pesos)."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            if not 2 <= n <= min(size, 100_000_000):
+                return False
+            head = json.loads(f.read(n))
+        return max(v["data_offsets"][1] for k, v in head.items() if k != "__metadata__") + 8 + n == size
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def ready(models_dir: Path, name: str) -> bool:
-    return (models_dir / "compactos" / f"{name}.safetensors").exists()
+    return whole(models_dir / "compactos" / f"{name}.safetensors")
 
 
 def _download(models_dir: Path, name: str, say: Callable[[float], None] | None) -> Path:
@@ -95,7 +110,10 @@ def ensure(models_dir: Path, name: str, say: Callable[[float], None] | None = No
     """Deja listo el archivo compacto (lo baja y convierte si hace falta)."""
     out = models_dir / "compactos" / f"{name}.safetensors"
     if out.exists():
-        return out
+        if whole(out):
+            return out
+        log.warning("El modelo %s estaba dañado: se arma de nuevo", name)
+        out.unlink()
     models_dir.mkdir(parents=True, exist_ok=True)
     src = _download(models_dir, name, say)
     import torch  # después de bajar: la primera vez tarda minutos en leerse de un disco mecánico
@@ -113,9 +131,17 @@ def ensure(models_dir: Path, name: str, say: Callable[[float], None] | None = No
     elif name == "letra":
         from .wav2vec import convert
 
+        if not whole(src):
+            _damaged(src, models_dir, name)
+
         sd = convert(load_file(str(src)))
     else:
-        sd = torch.load(src, map_location="cpu", weights_only=True, mmap=True)
+        try:
+            sd = torch.load(src, map_location="cpu", weights_only=True, mmap=True)
+        except (RuntimeError, EOFError, OSError) as e:
+            if "memory" in str(e).lower():
+                raise
+            _damaged(src, models_dir, name)
         sd = {k: v for k, v in (sd.get("state_dict") or sd).items() if "rotary_embed" not in k}
     sd = {k: (v.half() if v.is_floating_point() else v).contiguous().clone() for k, v in sd.items()}
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +156,13 @@ def ensure(models_dir: Path, name: str, say: Callable[[float], None] | None = No
         except OSError:
             log.warning("No se pudo borrar %s", src.name)
     return out
+
+
+def _damaged(src: Path, models_dir: Path, name: str) -> None:
+    """Lo que se bajó está roto: se borra (si es nuestro) y el próximo intento lo baja de nuevo."""
+    if src.parent == models_dir:
+        src.unlink(missing_ok=True)
+    raise RuntimeError(f"El {MODELS[name]['label']} llegó dañado: se vuelve a bajar")
 
 
 def _read_demucs(src: Path) -> tuple[dict, dict]:

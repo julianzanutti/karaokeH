@@ -13,9 +13,15 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from . import juego as J
 from .microfonos import LAG, parse
-from .musico import Chords, Practice, practice_mix
+from .. import correcciones, teoria
+from .musico import Chords, Practice, lyric_sections, practice_mix
 
 log = logging.getLogger("karaoke.escenario")
+
+
+# metrónomo: (agudo del 1, los demás, cuánto dura, forma de onda, volumen)
+CLICKS = {"click": (1760.0, 1175.0, 0.045, 0, 0.22), "madera": (1318.0, 880.0, 0.028, 1, 0.3),
+          "campana": (2637.0, 1976.0, 0.16, 0, 0.16)}
 
 
 class Loader(QObject):
@@ -193,6 +199,8 @@ class Stage(QObject):
         self._count_timer.timeout.connect(self._count_step)
         self._count_n = 0
         self._count_ms = 620
+        self._count_meter = 0  # la cuenta va con golpes de metrónomo en este compás (0 = "3, 2, 1" con sonidos)
+        self._next: tuple | None = None  # la velocidad que sigue, ya cargándose: (velocidad, ¿lista para usar?)
         self._loop_count = False  # la cuenta es la de una vuelta de la parte que se repite
         self._offset_timer = QTimer(self)
         self._offset_timer.setSingleShot(True)
@@ -229,6 +237,10 @@ class Stage(QObject):
     loopB = Property(float, lambda s: -1.0 if s.practice.b is None else s.practice.b, notify=practiceChanged)
     metroOn = Property(bool, lambda s: s.practice.metro, notify=practiceChanged)
     loopPass = Property(int, lambda s: s.practice.passes, notify=practiceChanged)
+    loops = Property("QVariant", lambda s: s._loops(), notify=practiceChanged)
+    asking = Property(bool, lambda s: s.practice.ask, notify=practiceChanged)
+    hushed = Property(bool, lambda s: s.practice.hush, notify=practiceChanged)
+    trainer = Property("QVariant", lambda s: s.practice.train or {}, notify=practiceChanged)
     loopCounting = Property(bool, lambda s: s._loop_count, notify=changed)
 
     @Property("QVariant", notify=linesChanged)
@@ -278,6 +290,7 @@ class Stage(QObject):
         if not item.get("again"):
             self.practice = Practice()
         self.practice.metro = bool(setup.get("metronome", self.practice.metro))
+        self._next = None
         self.chordsChanged.emit()
         self.practiceChanged.emit()
         self.load_p = 0.0
@@ -306,7 +319,8 @@ class Stage(QObject):
         mics = any(not p["nomic"] for p in self.players)
         self.scoring = bool(pr["scoring"] and self.pitch and mics and s.get("instrument", "voz") == "voz")
         self.chords = Chords(d.get("acordes"), int(s.get("key", 0)), int(s.get("capo", 0)),
-                             pr.get("chord_names") == "latin")
+                             pr.get("chord_names") == "latin",
+                             lyric_sections(self.lines, float(self.song.get("duration") or 0), J.chorus_set(self.lines)))
         self._cview = self.chords.view()  # se arma una vez: la pantalla lo lee en cada cuadro
         self._chord = -1
         self.chordsChanged.emit()
@@ -362,16 +376,20 @@ class Stage(QObject):
         self._refresh_video()
         app.pads.light(self.players[0]["color"])
         self._notify_phones({"ev": "start", "song": song.get("track") or song.get("title")})
-        self._count_n = 3
-        self._count_ms = 620
-        ch = self.chords
-        if s.get("instrument", "voz") != "voz" and ch.bpm and app.prefs.get("count_in", True):
-            self._count_n = 4  # cuenta de un compás al tempo del tema, como en un ensayo
-            self._count_ms = int(60000 / ch.bpm / float(s.get("tempo", 1) or 1))
+        self._count_n, self._count_ms, self._count_meter = 3, 620, 0
+        if s.get("instrument", "voz") != "voz" and self.chords.bpm and app.prefs.get("count_in", True):
+            self._count_bars()  # cuenta al tempo del tema, como en un ensayo
+        self._prefetch()
         self.practice.reset(float(s.get("start") or 0))
         self._set("count")
         self.scoresChanged.emit()
         self._count_step()
+
+    def _count_bars(self) -> None:
+        ch = self.chords
+        self._count_meter = ch.meter
+        self._count_n = ch.meter * int(self.app.prefs.get("count_bars") or 1)
+        self._count_ms = int(60000 / ch.bpm / float(self.setup.get("tempo", 1) or 1))
 
     def _refresh_video(self) -> None:
         song = self.app.songs_by_id.get(self.song["id"], self.song)
@@ -384,9 +402,9 @@ class Stage(QObject):
         if self.state != "count":
             return
         self.count.emit(self._count_n)
-        if self._count_ms != 620:
+        if self._count_meter:
             if self._count_n:
-                self._click(0, self._count_n == 4)
+                self._click(0, self._count_n % self._count_meter == 0)
         else:
             self.app.sfx("count" if self._count_n else "go")
         if self._count_n:
@@ -421,9 +439,11 @@ class Stage(QObject):
             return
         pr = self.practice
         if pr.looping and pos >= pr.b:
+            pr.passes += 1
+            self._speed_up()
             m.seek(pr.a)
             pr.reset(pr.a)
-            pr.passes += 1
+            self.app.push_mix()  # pregunta y respuesta: esta vuelta suena o se calla
             self.practiceChanged.emit()
             self._open.clear()
             ch = self.chords
@@ -431,27 +451,201 @@ class Stage(QObject):
                 # un compás de cuenta antes de cada vuelta, al tempo del tema: tiempo para volver a la posición
                 m.pause()
                 self.syncVideo.emit(pr.a, False)
-                self._count_n, self._loop_count = 4, True
-                self._count_ms = int(60000 / ch.bpm / float(self.setup.get("tempo", 1) or 1))
+                self._loop_count = True
+                self._count_bars()
                 self._set("count")
                 self._count_step()
                 return
             self.syncVideo.emit(pr.a, True)
             return
-        if pr.metro:
-            for bt, one in pr.clicks(self.chords.beats, self.chords.down, pos):
+        if pr.metro or pr.hush:
+            pr.eighths = bool(self.app.prefs.get("metronome_eighths"))
+            for bt, one in pr.clicks(self.chords.beats, self.chords.down, pos, meter=self.chords.meter):
                 self._click(max(0.0, (bt - pos) / max(0.25, m.rate)), one)
         if m.ended or (self.end and pos >= self.end):
             self.finish(True)
             return
         self._judge(t, dt, now)
 
-    def _click(self, at: float, one: bool) -> None:
-        """Un golpe de metrónomo (el 1 del compás, más agudo). Suena aunque los sonidos de los menús estén apagados."""
+    def _click(self, at: float, one: bool | None) -> None:
+        """Un golpe de metrónomo (el 1 del compás, más agudo; None = corchea, más suave). Suena aunque los sonidos de los menús estén apagados."""
         p = self.app.prefs
         vol = float(p.get("metronome_volume", 0.7))
         ui = max(0.08, float(p["ui_volume"]) * 0.6)
-        self.app.motor.k.ke_tone(1760.0 if one else 1175.0, 0.045, 0, min(4.0, 0.22 * vol / ui), at, 0.0, 0.001)
+        hi, lo, dur, shape, gain = CLICKS.get(p.get("metronome_sound"), CLICKS["click"])
+        gain *= 0.4 if one is None else 1.0
+        self.app.motor.k.ke_tone(hi if one else lo, dur, shape, min(4.0, gain * vol / ui), at, 0.0, 0.001)
+
+    # ---- subir la velocidad de a poco ----
+    def _prefetch(self) -> None:
+        """Deja cargada la velocidad que sigue mientras se repite la actual: el cambio cae justo en la vuelta."""
+        want = self.practice.faster(float(self.setup.get("tempo", 1) or 1))
+        if want is None or (self._next and self._next[0] == want):
+            return
+        sid, key = self.song["id"], int(self.setup.get("key", 0))
+        self._next = mine = (want, False)
+        app = self.app
+
+        def play(folder: Path, stems: list[str], rate: float) -> None:
+            if self._next is mine and self.state != "off":
+                app.motor.load(folder, app.motor.pick(stems), rate)
+                self._next = (want, True)
+
+        def got(v: dict) -> None:
+            play(Path(app.song_folder(sid)) / v["dir"], v["stems"], want)
+
+        def failed(_: str) -> None:
+            if self._next is mine:
+                self._next = None
+
+        if want == 1 and key == 0:
+            d = app.files(sid)
+            play(Path(d["folder"]) / "stems", d["stems"], 1.0)
+        else:
+            app.api("POST", f"/api/songs/{sid}/variant", {"key": key, "tempo": want}, got, failed)
+
+    def _speed_up(self) -> None:
+        pr, app = self.practice, self.app
+        if not pr.train:
+            return
+        pr.train["laps"] += 1
+        want = pr.faster(float(self.setup.get("tempo", 1) or 1))
+        if want is None or pr.train["laps"] < pr.train["every"]:
+            return
+        if not (self._next and self._next == (want, True)):
+            self._prefetch()
+            return  # todavía se está haciendo: otra vuelta a esta velocidad
+        if app.motor.load_state()[0] != 1 or not app.motor.use(keep=True):
+            return
+        self._next = None
+        pr.train["laps"] = 0
+        self.setup = {**self.setup, "tempo": want}
+        app.loader.key = (self.song["id"], int(self.setup.get("key", 0)), want)
+        self.changed.emit()
+        app.toast(f"Velocidad: {round(want * 100)} %" + (" · ¡llegaste!" if pr.faster(want) is None else ""))
+        self._prefetch()
+
+    @Slot(float, float, int)
+    def startTrainer(self, start: float, to: float, every: int) -> None:
+        """Repetir la parte desde `start` y subir 5 % cada `every` vueltas hasta `to`."""
+        pr = self.practice
+        if self.state not in ("playing", "paused") or not self._need_loop():
+            return
+        pr.passes = 0
+        pr.train = {"to": round(to, 2), "step": 0.05, "every": max(1, every), "laps": 0}
+        self._reload(tempo=round(start, 2), start=pr.a)
+
+    @Slot()
+    def stopTrainer(self) -> None:
+        self.practice.train = None
+        self._next = None
+        self.practiceChanged.emit()
+
+    def _need_loop(self) -> bool:
+        """Hay una parte para repetir; si no se marcó ninguna, la parte del tema en la que se está."""
+        pr, m = self.practice, self.app.motor
+        if not pr.looping:
+            span = self.chords.section_span(m.position, m.duration, self.offset)
+            if not span:
+                self.app.toast("Primero marcá qué parte querés repetir")
+                return False
+            pr.set_loop(*span)
+        return True
+
+    def _reload(self, **more: Any) -> None:
+        item, setup = self.item, {**self.setup, **more}
+        self._stop_sound()
+        self.start({**item, "setup": setup, "again": True})
+
+    # ---- partes guardadas ----
+    def _options(self) -> dict:
+        return (self.app.songs_by_id.get(self.song.get("id")) or self.song).get("options") or {}
+
+    def _loops(self) -> list[dict]:
+        return list(self._options().get("loops") or [])
+
+    def _save_loops(self, loops: list[dict]) -> None:
+        def done(song: dict) -> None:
+            self.app.upsert(song)
+            self.practiceChanged.emit()
+        self.app.api("PATCH", f"/api/songs/{self.song['id']}", {"options": {"loops": loops}}, done)
+
+    @Slot(str)
+    def saveLoop(self, name: str) -> None:
+        pr = self.practice
+        if pr.looping:
+            name = " ".join(name.split())[:30] or self.chords.section_at(pr.a - self.offset + 0.5) or "Parte"
+            loops = [x for x in self._loops() if x["n"] != name] + [{"n": name, "a": round(pr.a, 2), "b": round(pr.b, 2)}]
+            self._save_loops(sorted(loops, key=lambda x: x["a"]))
+            self.app.toast(f"Guardada: {name}")
+
+    @Slot(int)
+    def deleteLoop(self, i: int) -> None:
+        loops = self._loops()
+        if 0 <= i < len(loops):
+            loops.pop(i)
+            self._save_loops(loops)
+
+    @Slot(int)
+    def useLoop(self, i: int) -> None:
+        loops = self._loops()
+        if 0 <= i < len(loops) and self.state in ("playing", "paused"):
+            pr = self.practice
+            pr.set_loop(float(loops[i]["a"]), float(loops[i]["b"]))
+            self.app.push_mix()
+            self._jump(pr.a)
+            self.practiceChanged.emit()
+
+    @Slot(bool)
+    def setAsk(self, on: bool) -> None:
+        if on and not self._need_loop():
+            return
+        self.practice.ask = on
+        self.practice.passes = 0
+        self.app.push_mix()
+        self.practiceChanged.emit()
+
+    def _jump(self, to: float) -> None:
+        self.app.motor.seek(max(0.0, to))
+        self.practice.reset(max(0.0, to))
+        self._open.clear()
+        self.syncVideo.emit(max(0.0, to), self.state == "playing")
+
+    # ---- corregir acordes y compás ----
+    def _raw(self) -> dict:
+        return correcciones.read_json(Path(self.app.song_folder(self.song["id"])) / "acordes.json") or {}
+
+    @Slot(result="QVariant")
+    def chordHere(self) -> dict:
+        """El acorde que suena, separado en nota y tipo como se ve en pantalla, y las correcciones que hay."""
+        ch, i = self.chords, self._chord
+        ed = correcciones.read_edits(Path(self.app.song_folder(self.song["id"])))
+        out = {"ok": False, "meter": ch.meter, "pulse": ed.get("pulse", 1), "edited": bool(ed), "beats": bool(ch.beats),
+               "bpm": round(ch.bpm), "names": [teoria.name(k, "", None, ch.flats, ch.latin) for k in range(12)]}
+        if not 0 <= i < len(ch.segs) or ch.segs[i]["n"] == "N":
+            return out
+        r, q, b = teoria.parse(teoria.transpose(ch.segs[i]["n"], ch.shift, ch.flats)) or (0, "", None)
+        return {**out, "ok": True, "t": ch.segs[i]["t"], "shown": ch.segs[i]["show"], "root": r, "q": q,
+                "bass": -1 if b is None else b}
+
+    def _send_edits(self, ed: dict) -> None:
+        self.app.api("PUT", f"/api/songs/{self.song['id']}/chords/edits", ed)
+
+    @Slot(float, int, str, int, bool)
+    def editChord(self, t: float, root: int, q: str, bass: int, everywhere: bool) -> None:
+        folder, k = Path(self.app.song_folder(self.song["id"])), self.chords.shift
+        new = teoria.name(root - k, q, None if bass < 0 else (bass - k) % 12)
+        self._send_edits(correcciones.replace(self._raw(), correcciones.read_edits(folder), t, new, everywhere))
+
+    @Slot(str, float)
+    def editBeat(self, what: str, v: float) -> None:
+        """meter (2 a 7), pulse (0,5 / 1 / 2) o shift (corre el 1 del compás)."""
+        ed = correcciones.read_edits(Path(self.app.song_folder(self.song["id"])))
+        self._send_edits({**ed, what: ed.get("shift", 0) + int(v) if what == "shift" else int(v) if what == "meter" else v})
+
+    @Slot()
+    def editReset(self) -> None:
+        self._send_edits({})
 
     def _follow_chords(self, pos: float) -> None:
         ch = self.chords
@@ -604,6 +798,7 @@ class Stage(QObject):
         elif action == "seek":
             top = m.available - 2 if self.app.loader.live else m.duration
             m.seek(max(0.0, min(top, m.position + value)))
+            self.practice.reset(m.position)
             self._open.clear()
             self.syncVideo.emit(m.position, self.state == "playing")
         elif action == "restart":
@@ -617,15 +812,19 @@ class Stage(QObject):
         elif action == "skip":
             self.finish(False)
         elif action == "mark":  # repetir una parte: A, B, soltar
-            what = self.practice.mark(m.position)
+            what = self.practice.mark(self.chords.snap(m.position))
+            if what == "off":
+                self.practice.set_loop(None, None)
+                self.app.push_mix()
             self.app.sfx("toggle")
             self.practiceChanged.emit()
             self.app.toast({"a": "Desde acá… (marcá el final)", "b": "Repitiendo esta parte",
+                            "short": "Dejá pasar un poco más y marcá el final",
                             "off": "Ya no se repite"}[what])
         elif action == "loop_section":
-            span = self.chords.section_span(m.position, m.duration) if not self.practice.looping else None
-            self.practice.a, self.practice.b = span if span else (None, None)
-            self.practice.passes = 0
+            span = self.chords.section_span(m.position, m.duration, self.offset) if not self.practice.looping else None
+            self.practice.set_loop(*(span or (None, None)))
+            self.app.push_mix()
             self.practiceChanged.emit()
             self.app.sfx("toggle")
             if span:
@@ -634,7 +833,8 @@ class Stage(QObject):
                     m.seek(span[0])
                     self.syncVideo.emit(span[0], self.state == "playing")
         elif action == "loop_clear":
-            self.practice.a = self.practice.b = None
+            self.practice.set_loop(None, None)
+            self.app.push_mix()
             self.practiceChanged.emit()
         elif action == "metro":
             self.practice.metro = not self.practice.metro
@@ -643,24 +843,20 @@ class Stage(QObject):
             if not self.chords.beats:
                 self.app.toast("Todavía no se sabe el pulso de este tema")
         elif action == "section":  # ir a la parte anterior o a la siguiente
-            starts = sorted({a for a, _ in self.chords.sections} | {0.0}) or [0.0]
+            starts = sorted({max(0.0, a + self.offset) for a, _ in self.chords.sections} | {0.0})
             if len(starts) < 2:
-                starts = [b for b in self.chords.beats[self.chords.down::4][::4]] or [0.0]
-            pos = m.position + self.offset
+                starts = self.chords.bars()[::4] or [0.0]
+            pos = m.position
             if value > 0:
                 to = next((x for x in starts if x > pos + 0.5), None)
             else:
                 prev = [x for x in starts if x < pos - 2.0]
                 to = prev[-1] if prev else 0.0
             if to is not None:
-                m.seek(max(0.0, to - self.offset - 0.3))
-                self.practice.reset(m.position)
-                self._open.clear()
-                self.syncVideo.emit(m.position, self.state == "playing")
+                self._jump(to - 0.3)
         elif action == "tempo":  # más lento para practicar: se vuelve a cargar desde donde está
-            item, setup = self.item, {**self.setup, "tempo": round(value, 2), "start": max(0.0, m.position - 1)}
-            self._stop_sound()
-            self.start({**item, "setup": setup, "again": True})
+            self.practice.train = None  # se eligió a mano: la subida automática termina
+            self._reload(tempo=round(value, 2), start=max(0.0, m.position - 1))
         elif action == "stop":
             self.quit()
 
@@ -669,6 +865,11 @@ class Stage(QObject):
             self.app.api("POST", f"/api/songs/{self.song['id']}/offset", {"offset": self.offset}, self.app.upsert)
 
     def _stop_sound(self) -> None:
+        if self._next:
+            self.app.motor.k.ke_cancel_load()  # la velocidad que se estaba adelantando ya no va
+        self._next = None
+        self.practice.passes = 0
+        self.app.push_mix()
         self._count_timer.stop()
         self.app.motor.pause()
         self.app.motor.k.ke_ref(-1)

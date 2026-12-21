@@ -14,7 +14,7 @@ Dialog {
     Opt { text: m.v && m.v.favorite ? "Quitar de favoritas" : "Marcar como favorita"; icon: m.v && m.v.favorite ? 0xE735 : 0xE734; onActivated: app.call("POST", "/api/songs/" + m.sid + "/favorite", { on: !m.v.favorite }, () => m.load()) }
     Opt { text: "Género: " + (m.v && m.v.genre ? m.v.genre : "sin elegir"); icon: 0xE8EC; onActivated: { const id = m.sid, g = m.v ? m.v.genre : ""; m.done(undefined); ui.dialog("Generos", { sid: id, current: g }) } }
     Opt { text: "Acordes y cifrado"; icon: 0xE8D6; visible: !!m.v && m.v.ready && app.appMode === "ensayo"; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Acordes", { sid: id }) } }
-    Opt { text: "Pistas separadas para un DAW"; icon: 0xE8D6; visible: !!m.v && m.v.ready; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Pistas", { sid: id }) } }
+    Opt { text: "Pistas para un DAW o un sampler"; icon: 0xE8D6; visible: !!m.v && m.v.ready; onActivated: { const id = m.sid; m.done(undefined); ui.dialog("Pistas", { sid: id }) } }
     Opt { text: "Editar letra, partes y sonido"; icon: 0xE70F; onActivated: { const id = m.sid; m.done(undefined); ui.go("Editor", { sid: id }) } }
     Opt { text: "Sorpresa"; icon: 0xE8B1; onActivated: { const id = app.randomSong(); m.done(undefined); if (id > 0) { app.sfx("fanfare"); ui.lastSong = id; ui.sing(id) } } }
 }

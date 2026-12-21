@@ -136,21 +136,22 @@ OPEN: dict[str, list[int]] = {
     "Ddim": [-1, -1, 0, 1, 3, 1], "Bm7b5": [-1, 2, 3, 2, 3, -1], "Bdim": [-1, 2, 3, 4, 3, -1],
 }
 # formas móviles con cejilla, relativas a la fundamental en la 6ª (E) o en la 5ª (A) cuerda
+LOW = -99  # un traste antes que la fundamental (-1 ya quiere decir "no se toca")
 SHAPE_E: dict[str, list[int]] = {
     "": [0, 2, 2, 1, 0, 0], "m": [0, 2, 2, 0, 0, 0], "7": [0, 2, 0, 1, 0, 0], "m7": [0, 2, 0, 0, 0, 0],
     "maj7": [0, -1, 1, 1, 0, -1], "sus4": [0, 2, 2, 2, 0, 0], "5": [0, 2, 2, -1, -1, -1], "6": [0, -1, -1, 1, 2, 0],
     "m6": [0, -1, -1, 0, 2, 0], "9": [0, -1, 0, 1, 0, 2], "7sus4": [0, 2, 0, 2, 0, 0], "aug": [0, -1, 2, 1, 1, 0],
-    "dim": [0, 1, 2, 0, -1, -1], "dim7": [0, -1, 1, 0, 1, 0], "m7b5": [0, -1, 0, 0, -1, -1], "add9": [0, 2, 4, 1, 0, 0],
+    "dim": [0, 1, 2, 0, -1, -1], "dim7": [0, -1, LOW, 0, LOW, -1], "m7b5": [0, -1, 0, 0, LOW, -1], "add9": [0, 2, 4, 1, 0, 0],
     "mmaj7": [0, 2, 1, 0, 0, 0], "sus2": [0, 2, 4, 4, 0, 0], "madd9": [0, 2, 4, 0, 0, 0], "m9": [0, 2, 0, 0, 0, 2],
-    "11": [0, 0, 0, 0, 0, 0], "13": [0, -1, 0, 1, 2, -1],
+    "11": [0, 0, 0, 1, 0, 0], "13": [0, -1, 0, 1, 2, -1],
 }
 SHAPE_A: dict[str, list[int]] = {
     "": [-1, 0, 2, 2, 2, 0], "m": [-1, 0, 2, 2, 1, 0], "7": [-1, 0, 2, 0, 2, 0], "m7": [-1, 0, 2, 0, 1, 0],
     "maj7": [-1, 0, 2, 1, 2, 0], "sus4": [-1, 0, 2, 2, 3, 0], "sus2": [-1, 0, 2, 2, 0, 0], "5": [-1, 0, 2, 2, -1, -1],
-    "6": [-1, 0, 2, 2, 2, 2], "m6": [-1, 0, 2, 2, 1, 2], "9": [-1, 0, -1, 0, 0, 0], "add9": [-1, 0, 2, 4, 2, 0],
+    "6": [-1, 0, 2, 2, 2, 2], "m6": [-1, 0, 2, 2, 1, 2], "9": [-1, 0, LOW, 0, 0, 0], "add9": [-1, 0, 2, 4, 2, 0],
     "7sus4": [-1, 0, 2, 0, 3, 0], "dim": [-1, 0, 1, 2, 1, -1], "dim7": [-1, 0, 1, 2, 1, 2], "m7b5": [-1, 0, 1, 0, 1, -1],
     "aug": [-1, 0, 3, 2, 2, 1], "mmaj7": [-1, 0, 2, 1, 1, 0], "m9": [-1, 0, -2, 0, 0, -1], "madd9": [-1, 0, 2, 4, 1, 0],
-    "11": [-1, 0, 0, 0, 0, 0], "13": [-1, 0, -1, 0, 2, 2],
+    "11": [-1, 0, 0, 0, 2, 0], "13": [-1, 0, -1, 0, 2, 2],
 }
 
 
@@ -176,8 +177,11 @@ def guitar(sym: str) -> dict:
         if not opts:
             return guitar(SHARP[r] + simple(q)) if simple(q) != q else {}
         fret, rel = min(opts, key=lambda x: x[0])
-        frets = [-1 if x == -1 else max(0, fret + x) for x in rel]
-        barre = fret
+        rel = [-1 if x == LOW else None if x == -1 else x for x in rel]
+        if fret + min(x for x in rel if x is not None) < 0:
+            fret += 12  # no entra tan abajo: se toca una octava arriba
+        frets = [-1 if x is None else fret + x for x in rel]
+        barre = fret if min(x for x in frets if x >= 0) == fret else 0
     if b is not None and b != r:  # acorde con bajo: la nota grave va en la 6ª o la 5ª cuerda si queda cerca
         played = [x for x in frets if x > 0]
         lo, hi = (min(played), max(played)) if played else (0, 3)
@@ -192,6 +196,25 @@ def guitar(sym: str) -> dict:
     top = max(played) if played else 0
     base = 1 if top <= 4 else min(played)
     return {"frets": frets, "base": base, "barre": barre}
+
+
+def easy_capo(names: list[str], shift: int = 0) -> int:
+    """La cejilla que deja más acordes con forma abierta (0 = sin cejilla es igual de cómodo). names: los acordes del
+    tema en orden, repetidos las veces que suenan; shift: el tono elegido."""
+    from collections import Counter
+
+    count = Counter(names)
+    total = sum(count.values())
+    if not total:
+        return 0
+
+    def hard(capo: int) -> float:
+        bad = sum(n for s, n in count.items() if guitar(transpose(s, shift - capo)).get("barre")
+                  or name(*(parse(transpose(s, shift - capo)) or (0, "?"))[:2]) not in OPEN)
+        return bad / total + 0.02 * capo  # a igual comodidad, la cejilla más abajo
+
+    best = min(range(8), key=hard)
+    return best if hard(best) < hard(0) - 0.25 else 0  # si no cambia bastante, no vale la pena
 
 
 def piano(sym: str) -> list[int]:

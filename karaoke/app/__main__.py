@@ -58,10 +58,18 @@ def main() -> int:
     settings.ensure_dirs()
     logs = settings.data_dir / "logs"
     logs.mkdir(exist_ok=True)
+    try:  # el de la vez anterior queda: si la app se cerró sola, el motivo está ahí
+        (logs / "pantalla.log").replace(logs / "pantalla.anterior.log")
+    except OSError:
+        pass
     handlers: list[logging.Handler] = [logging.FileHandler(logs / "pantalla.log", "w", "utf-8")]
     if sys.stderr:
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+    import faulthandler
+
+    main.crash = open(logs / "pantalla.log", "a", encoding="utf-8")  # noqa: SIM115 - abierto mientras viva la app
+    faulthandler.enable(main.crash)  # si se cae el motor o Qt, queda anotado dónde
     log = logging.getLogger("karaoke.qt")
     level = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.DEBUG,
              QtMsgType.QtWarningMsg: logging.WARNING}

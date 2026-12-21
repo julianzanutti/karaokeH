@@ -4,6 +4,7 @@ Lo principal son LAS PISTAS SEPARADAS (stems): sale una carpeta con
   - cada pista en WAV de 24 bits: voz principal, coros, batería, bajo, guitarras y teclados,
   - si se pide, además un MIDI por instrumento (melodía de la voz con la letra, acordes, bajo, batería) y uno con
     todo junto,
+  - si se pide, una carpeta Sampler con loops, golpes y notas sueltas (sampler.py),
   - LEEME.txt con el tempo y cómo abrirlo.
 
 Para que sea estable en cualquier DAW todo va a TEMPO FIJO (el del tema) y arranca con silencio hasta que el primer
@@ -30,6 +31,7 @@ import numpy as np
 
 from . import sonido
 from . import teoria as K
+from .correcciones import load as acordes_de
 
 PPQ = 480
 STEM_NAMES = {"lead": "Voz principal", "vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo",
@@ -98,10 +100,11 @@ def write_midi(path: Path, tracks: list[Track]) -> None:
 class Clock:
     """Segundos del tema -> ticks a tempo fijo, con el corrimiento que pone el primer 1 en el compás 2."""
 
-    def __init__(self, bpm: float, first_down: float | None):
+    def __init__(self, bpm: float, first_down: float | None, meter: int = 4):
+        self.meter = meter
         self.bpm = float(bpm) if bpm and 40 <= bpm <= 240 else 120.0
         self.beat = 60.0 / self.bpm
-        bar = 4 * self.beat
+        bar = meter * self.beat
         if first_down is None:
             self.pad = 0.0
         else:  # silencio al principio para que el primer 1 caiga en un compás entero (y quede un compás de aire)
@@ -115,7 +118,7 @@ class Clock:
     def tempo_track(self, title: str) -> Track:
         tr = Track(title)
         tr.raw(0, _meta(0x51, struct.pack(">I", int(round(60_000_000 / self.bpm)))[1:]))
-        tr.raw(0, _meta(0x58, bytes([4, 2, 24, 8])))
+        tr.raw(0, _meta(0x58, bytes([self.meter, 2, 24, 8])))
         return tr
 
 
@@ -178,13 +181,13 @@ def roots(data: dict | None, clock: Clock) -> Track:
     return tr
 
 
-def bass_line(path: Path, clock: Clock, data: dict | None) -> Track:
-    """El bajo nota por nota desde la pista separada; si casi no se oye, las fundamentales de los acordes."""
+def bass_notes(x: np.ndarray) -> list[tuple[float, float, int, float]]:
+    """Las notas del bajo en su pista separada: (desde, hasta, nota MIDI, volumen). Vacío si casi no se oye."""
     from .ia import notas
 
-    y = sonido.mono16k(sonido.read(path))
-    if float(np.sqrt(np.mean(y ** 2))) < 1e-3:
-        return roots(data, clock)
+    y = sonido.mono16k(x)
+    if len(y) < 16000 or float(np.sqrt(np.mean(y ** 2))) < 1e-3:
+        return []
     midi, clar = notas.track(y, 16000, fmin=35.0, fmax=400.0)
     hop = notas.HOP_S
     win = int(16000 * hop)
@@ -197,7 +200,7 @@ def bass_line(path: Path, clock: Clock, data: dict | None) -> Track:
     # ataques: subidas bruscas de volumen cortan la nota aunque repita (el bajista toca negras en la misma nota)
     rise = np.zeros(n, bool)
     rise[1:] = (rms[1:] > rms[:-1] * 1.8) & loud[1:]
-    tr = Track("Bajo", 2, 33)
+    out = []
     i = 0
     while i < n:
         if semis[i] == 0:
@@ -210,8 +213,16 @@ def bass_line(path: Path, clock: Clock, data: dict | None) -> Track:
             p = int(semis[i])
             while p > 60:  # el seguidor a veces engancha el armónico: el bajo vive abajo
                 p -= 12
-            tr.note(clock.tick(i * hop), clock.tick(j * hop), p, int(60 + 60 * min(1.0, float(rms[i:j].max()) * 8)))
+            out.append((i * hop, j * hop, p, float(rms[i:j].max())))
         i = j
+    return out
+
+
+def bass_line(path: Path, clock: Clock, data: dict | None) -> Track:
+    """El bajo nota por nota desde la pista separada; si casi no se oye, las fundamentales de los acordes."""
+    tr = Track("Bajo", 2, 33)
+    for t0, t1, p, loud in bass_notes(sonido.read(path)):
+        tr.note(clock.tick(t0), clock.tick(t1), p, int(60 + 60 * min(1.0, loud * 8)))
     return tr if tr.notes >= 8 else roots(data, clock)
 
 
@@ -229,15 +240,14 @@ def _local_mean(x: np.ndarray, size: int) -> np.ndarray:
     return _window(x, size).mean(1)
 
 
-def drums(path: Path, clock: Clock) -> Track:
+def drum_hits(x: np.ndarray) -> dict[int, list[tuple[float, float]]]:
     """Bombo, redoblante y hi-hat: subidas de energía por banda en la pista de batería (pico local de ±30 ms por
     encima del promedio de ±100 ms). Medido con la grilla de pulsos del tema: los golpes fuertes caen en el tiempo o
     el contratiempo; los suaves salen con poca fuerza (como notas fantasma)."""
-    tr = Track("Batería", 9)
-    x = sonido.read(path).mean(0)
+    x = x.mean(0)
     sr, n_fft, hop = sonido.SR, 1024, 441  # 10 ms
     if len(x) < n_fft * 4:
-        return tr
+        return {}
     frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop] * np.hanning(n_fft).astype(np.float32)
     lg = np.log1p(100 * np.abs(np.fft.rfft(frames, axis=1))).astype(np.float32)
     freqs = np.fft.rfftfreq(n_fft, 1 / sr)
@@ -255,6 +265,7 @@ def drums(path: Path, clock: Clock) -> Track:
         idx = np.array(keep, int)
         hits[note] = idx, flux[idx] if len(idx) else np.zeros(0)
     kick = hits[GM_KICK][0]
+    out: dict[int, list[tuple[float, float]]] = {}
     for note, (idx, val) in hits.items():
         if not len(idx):
             continue
@@ -263,18 +274,25 @@ def drums(path: Path, clock: Clock) -> Track:
         for i, v in zip(idx, val):
             if note == GM_SNARE and len(kick) and np.min(np.abs(kick - i)) <= 3 and v < 1.5 * mid:
                 continue  # el bombo se cuela en la banda del redoblante: solo si el golpe es claramente propio
-            t = i * hop / sr
-            tr.note(clock.tick(t), clock.tick(t + 0.08), note, int(40 + 87 * min(1.0, float(v) / top)))
+            out.setdefault(note, []).append((i * hop / sr, min(1.0, float(v) / top)))
+    return out
+
+
+def drums(path: Path, clock: Clock) -> Track:
+    tr = Track("Batería", 9)
+    for note, hits in drum_hits(sonido.read(path)).items():
+        for t, v in hits:
+            tr.note(clock.tick(t), clock.tick(t + 0.08), note, int(40 + 87 * v))
     return tr
 
 
-def markers(tr: Track, data: dict | None, clock: Clock) -> None:
+def markers(tr: Track, data: dict | None, clock: Clock, offset: float = 0.0) -> None:
     """Las partes del tema (Intro, Estrofa, Estribillo...) como marcadores del proyecto."""
     from .app.musico import section_name
 
     for ln in ((data or {}).get("sheet") or {}).get("lines") or []:
         if ln.get("kind") == "section" and ln.get("t") is not None:
-            tr.meta(clock.tick(float(ln["t"])), 0x06, section_name(ln.get("text") or ""))
+            tr.meta(clock.tick(float(ln["t"]) + offset), 0x06, section_name(ln.get("text") or ""))
 
 
 # ---------------------------------------------------------------- audio
@@ -294,8 +312,8 @@ def safe_name(s: str) -> str:
 
 # ---------------------------------------------------------------- todo junto
 def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = False,
-           say: Callable[[float, str], None] | None = None) -> Path:
-    """Las pistas separadas (siempre) y, con midi=True, también los MIDI. Devuelve la carpeta."""
+           sampler: bool = False, say: Callable[[float, str], None] | None = None) -> Path:
+    """Las pistas separadas (siempre) y, si se piden, los MIDI y la carpeta para el sampler. Devuelve la carpeta."""
     say = say or (lambda p, m: None)
 
     def load(name: str) -> Any:
@@ -308,12 +326,13 @@ def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = Fals
     stems = folder / "stems"
     if not stems.exists():
         raise RuntimeError("El tema todavía no tiene las pistas separadas")
-    acordes, pitch, lyr = load("acordes.json"), load("pitch.json"), load("lyrics.json") or {}
+    acordes, pitch, lyr = acordes_de(folder), load("pitch.json"), load("lyrics.json") or {}
     lines = lyr.get("lines") or []
     beats = (acordes or {}).get("beats") or []
     down = int((acordes or {}).get("downbeat") or 0)
     first = beats[down] if beats and down < len(beats) else None
-    clock = Clock(float((acordes or {}).get("bpm") or 0), first)
+    meter = int((acordes or {}).get("meter") or 4)
+    clock = Clock(float((acordes or {}).get("bpm") or 0), first, meter)
     artist, track = song.get("artist") or "", song.get("track") or song.get("title") or "Tema"
     title = f"{artist} - {track}" if artist else track
     bpm_txt = f"{clock.bpm:.2f}".rstrip("0").rstrip(".")
@@ -328,7 +347,8 @@ def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = Fals
     lead = any(p.stem == "lead" for p in have)
     have = [p for p in have if not (lead and p.stem == "vocals")]  # con coros aparte, la voz entera sobra
     pad = int(round(clock.pad * sonido.SR))
-    span = 0.55 if midi else 0.97
+    whole = 1.0 if not sampler else 0.6  # hasta dónde llega la barra antes del sampler
+    span = (0.55 if midi else 0.97) * whole
     for k, p in enumerate(have):
         say(0.02 + span * k / len(have), f"Guardando la pista: {STEM_NAMES.get(p.stem, p.stem)}")
         x = sonido.read(p)
@@ -341,14 +361,14 @@ def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = Fals
     # ---- los MIDI: opcionales
     parts: list[tuple[str, Track]] = []
     if midi:
-        say(0.6, "Escribiendo la melodía y los acordes")
+        say(0.6 * whole, "Escribiendo la melodía y los acordes")
         tempo = clock.tempo_track(title)
-        markers(tempo, acordes, clock)
+        markers(tempo, acordes, clock, float(song.get("lyrics_offset") or 0))
         parts = [("Melodia", melody(pitch, lines, clock)), ("Acordes", chords(acordes, clock))]
-        say(0.7, "Sacando las notas del bajo")
+        say(0.7 * whole, "Sacando las notas del bajo")
         parts.append(("Bajo", bass_line(stems / "bass.flac", clock, acordes) if (stems / "bass.flac").exists()
                       else roots(acordes, clock)))
-        say(0.85, "Sacando los golpes de la batería")
+        say(0.85 * whole, "Sacando los golpes de la batería")
         if (stems / "drums.flac").exists():
             parts.append(("Bateria", drums(stems / "drums.flac", clock)))
         parts = [(n, t) for n, t in parts if t.notes]
@@ -357,10 +377,19 @@ def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = Fals
             for n, t in parts:  # uno por instrumento, cada uno con su tempo (para arrastrarlos sueltos)
                 write_midi(out / f"{safe_name(track)} - {n}.mid", [clock.tempo_track(title), t])
 
+    # ---- la carpeta para el sampler: opcional
+    chops: list[str] = []
+    if sampler:
+        from . import sampler as S
+
+        chops = S.export(folder, out / "Sampler", safe_name(track), acordes, lines,
+                         float(song.get("lyrics_offset") or 0),
+                         lambda p, m: say(whole + (0.98 - whole) * p, m))
+
     key = (acordes or {}).get("key") or ""
     txt = [
         title, "=" * len(title), "",
-        f"Tempo: {bpm_txt} bpm (4/4)" + (f" · Tono: {key}" if key else ""),
+        f"Tempo: {bpm_txt} bpm ({meter}/4)" + (f" · Tono: {key}" if key else ""),
         "",
         "Cómo abrirlo (Ableton Live, FL Studio, Logic, Reaper, Cubase, GarageBand...):",
         f"  1. Poné el tempo del proyecto en {bpm_txt} bpm.",
@@ -382,6 +411,8 @@ def export(folder: Path, out_root: Path, song: dict[str, Any], midi: bool = Fals
             txt.append(f"  · {n}.mid: {t.name} ({t.notes} notas)")
         txt += ["", "La melodía trae la letra palabra por palabra; los acordes traen su nombre como texto.",
                 "Las notas de los MIDI son una guía para tocar o rearmar el tema, no una partitura exacta."]
+    if chops:
+        txt += ["", *chops]
     txt += ["", "Separado con KaraokeH."]
     (out / "LEEME.txt").write_text("\n".join(txt) + "\n", encoding="utf-8")
     say(1.0, "Listo")

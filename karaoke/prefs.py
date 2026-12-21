@@ -66,6 +66,10 @@ DEFAULTS: dict[str, Any] = {
     "loop_count_in": True,  # cuenta de un compás antes de cada vuelta de la parte que se repite
     "daw_auto": False,  # guardar las pistas separadas de cada tema nuevo para abrirlas en un DAW
     "daw_midi": False,  # sumarles los MIDI
+    "daw_sampler": False,  # y una carpeta con loops, golpes y notas para un sampler
+    "count_bars": "1",  # de cuántos compases es la cuenta
+    "metronome_sound": "click",
+    "metronome_eighths": False,  # golpes suaves en las corcheas
     "metronome_volume": 0.7,
     "lefty": False,
     # rendimiento
@@ -91,6 +95,8 @@ CHOICES: dict[str, set] = {
     "whisper_model": {"large-v3", "large-v3-turbo"},
     "instrument": {"voz", "guitarra", "piano", "bajo", "bateria"},
     "chord_names": {"american", "latin"},
+    "count_bars": {"1", "2"},
+    "metronome_sound": {"click", "madera", "campana"},
 }
 RANGES: dict[str, tuple[float, float]] = {
     "lyrics_size": (0.6, 1.8),

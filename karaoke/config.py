@@ -73,14 +73,16 @@ def ffmpeg_exe() -> str:
     found = shutil.which("ffmpeg")
     if found:
         return found
-    import imageio_ffmpeg
-
-    src = Path(imageio_ffmpeg.get_ffmpeg_exe())
     tools = home() / "tools"
     dst = tools / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-    if not dst.exists():
+    if not dst.exists():  # (imageio lo ejecuta para probarlo y con la PC muy cargada a veces dice que no está)
+        import imageio_ffmpeg
+
+        src = Path(imageio_ffmpeg.get_ffmpeg_exe())
         tools.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        tmp = dst.with_name(dst.name + ".part")
+        shutil.copy2(src, tmp)
+        tmp.replace(dst)
     os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
     return str(dst)
 

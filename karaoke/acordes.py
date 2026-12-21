@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from . import teoria as K
+from .correcciones import real_bpm
 from .lyrics import norm
 
 log = logging.getLogger("karaoke.acordes")
@@ -529,7 +530,7 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
 
     key_root, minor = estimate_key(feat.mean(0) - feat.mean(0).min())
     data: dict[str, Any] = {
-        "version": VERSION, "bpm": bpm, "beats": [round(float(b), 3) for b in beats], "downbeat": downbeat,
+        "version": VERSION, "bpm": real_bpm([float(b) for b in beats], bpm), "beats": [round(float(b), 3) for b in beats], "downbeat": downbeat,
         "key": K.key_name(key_root, minor), "chords": segs, "confidence": round(conf, 3),
         "source": None, "sheet": None,
     }
@@ -552,4 +553,4 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
 def bars(data: dict) -> list[float]:
     """El comienzo de cada compás (para el metrónomo y la batería)."""
     b, d = data.get("beats") or [], data.get("downbeat", 0)
-    return b[d::4]
+    return b[d::data.get("meter", 4)]

@@ -10,7 +10,7 @@ Page {
     readonly property bool rehearse: app.appMode === "ensayo"
     readonly property var filters: [["all", "Todas"], ["fav", "★ Favoritas"], ["duet", "Duetos"]].concat(rehearse ? [["chords", "🎸 Con acordes"]] : []).concat(app.wipCount ? [["wip", "En camino (" + app.wipCount + ")"]] : [])
     readonly property var gcolors: ({ "Cumbia": "#ff8a3d", "Cuarteto": "#ff3df2", "Romántica": "#ff3d7f", "Pop latino": "#3dd6ff", "Rock nacional": "#b43dff",
-        "Rock": "#9d7bff", "Pop": "#5dc8ff", "Tropical": "#ffd23d", "Ranchera": "#5dff9b", "Folklore": "#d9a45d", "Tango": "#e0e0e0", "Reggaetón": "#3dffb4" })
+        "Rock": "#9d7bff", "Pop": "#5dc8ff", "Tropical": "#ffd23d", "Ranchera": "#5dff9b", "Folklore": "#d9a45d", "Tango": "#e0e0e0", "Reggaetón": "#3dffb4", "Electrónica": "#4dffea", "Infantil": "#ffb3d9" })
     function gcolor(g) { return gcolors[g] || Theme.soft }
 
     function opened() {

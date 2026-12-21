@@ -202,6 +202,13 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
             out[k] = v[:120]
         elif k == "notes" and isinstance(v, str):  # notas del ensayo ("en el puente baja", "cejilla 3")
             out[k] = v[:600]
+        elif k == "loops" and isinstance(v, list):  # partes guardadas para repetir
+            out[k] = []
+            for x in v[:30]:
+                if isinstance(x, dict):
+                    a, b = round(_num(x.get("a"), 0, 3600, 0), 2), round(_num(x.get("b"), 0, 3600, 0), 2)
+                    if b > a + 0.5:
+                        out[k].append({"n": " ".join(str(x.get("n") or "").split())[:30] or "Parte", "a": a, "b": b})
         elif k == "ensayo" and isinstance(v, dict):  # cómo lo dejó cada instrumento: tono, velocidad, cejilla...
             out[k] = {}
             for inst, o in list(v.items())[:8]:
@@ -243,7 +250,6 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     room.load(s.data_dir / "room.json", lambda sid: db.get_song(sid) is not None)
     clients: dict[WebSocket, dict[str, Any]] = {}
     mics: dict[str, dict[str, Any]] = {}  # celulares que hacen de micrófono
-    mic_ids = itertools.count(1)
     client_ids = itertools.count(1)
     state: dict[str, Any] = {"loop": None, "tls": False}
 
@@ -617,23 +623,37 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             notify({"type": "daw", "song_id": sid, "p": round(p, 3), "text": msg})
 
         try:
-            out = await asyncio.to_thread(pipeline.export_daw, sid, bool(payload.get("midi")), say)
+            out = await asyncio.to_thread(pipeline.export_daw, sid, bool(payload.get("midi")),
+                                          bool(payload.get("sampler")), say)
         except RuntimeError as e:
             raise HTTPException(409, str(e)) from e
         notify({"type": "daw", "song_id": sid, "p": 1.0, "text": "Listo", "folder": str(out)})
         return {"folder": str(out), "track": name}
 
+    @app.post("/api/songs/{sid}/mix")
+    async def export_mix(sid: int, payload: dict = Body(default={})) -> dict[str, Any]:
+        """La mezcla de las perillas, en un MP3."""
+        need_song(sid)
+        mix = payload.get("mix") if isinstance(payload.get("mix"), dict) else {}
+        mix = {k: _num(mix.get(k, 1), 0, 1.5, 1) for k in ("guide", "backing", "drums", "bass", "other")}
+        try:
+            out = await asyncio.to_thread(pipeline.export_mix, sid, mix, int(_num(payload.get("key"), -6, 6, 0)),
+                                          _num(payload.get("tempo"), 0.5, 1.3, 1.0))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"file": str(out)}
+
     @app.post("/api/daw/all")
     async def export_daw_all(payload: dict = Body(default={})) -> dict[str, Any]:
         ids = [x["id"] for x in db.list_songs(only_ready=True) if x.get("done", 1)]
-        midi = bool(payload.get("midi"))
+        midi, chop = bool(payload.get("midi")), bool(payload.get("sampler"))
 
         def run() -> None:
             ok = 0
             for k, sid in enumerate(ids):
                 notify({"type": "daw", "song_id": sid, "p": k / max(1, len(ids)), "text": f"Tema {k + 1} de {len(ids)}"})
                 try:
-                    pipeline.export_daw(sid, midi)
+                    pipeline.export_daw(sid, midi, chop)
                     ok += 1
                 except Exception as e:  # noqa: BLE001
                     log.warning("No se pudieron guardar las pistas de %s: %s", sid, e)
@@ -752,6 +772,19 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             raise HTTPException(400, "Por ahora se pueden usar cifrados de Ultimate Guitar o de LaCuerda")
         pipeline.chords(sid, url=url, offline=bool(payload.get("offline")), urgent=bool(payload.get("urgent")))
         return {"ok": True}
+
+    @app.put("/api/songs/{sid}/chords/edits")
+    async def chord_edits(sid: int, payload: dict = Body(default={})) -> dict[str, Any]:
+        """Lo que corrigió el músico: compás, dónde va el 1, pulso y acordes. Vacío = como estaba."""
+        from . import correcciones as C
+
+        need_song(sid)
+        d = s.song_dir(sid)
+        if not (d / "acordes.json").exists():
+            raise HTTPException(409, "Este tema todavía no tiene acordes")
+        clean = C.clean_edits(payload)
+        await asyncio.to_thread(pipeline.save_chord_edits, sid, clean)
+        return clean
 
     @app.post("/api/chords/all")
     async def chords_all() -> dict[str, Any]:
@@ -952,10 +985,16 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
                 if not p:
                     await ws.send_text(json.dumps({"type": "error", "text": "Elegí tu nombre primero"}))
                     return
-                mid = c.get("mic") or f"m{next(mic_ids)}"
+                # el número es el del jugador: si el celular se reconecta a mitad de un tema sigue siendo el mismo
+                # micrófono y la voz vuelve sola
+                mid = f"m{p['id']}"
+                if c.get("mic") not in (None, mid):
+                    mics.pop(c["mic"], None)  # en este celular ahora canta otro
+                for w, v in list(clients.items()):
+                    if w is not ws and v.get("mic") == mid:  # abrió otro celular (o el anterior se colgó): queda el último
+                        v.pop("mic")
+                        await send(w, json.dumps({"type": "error", "text": "Tu micrófono pasó a otro celular"}))
                 c.update(role="mic", mic=mid)
-                for other in [k for k, v in mics.items() if v["player_id"] == p["id"] and k != mid]:
-                    mics.pop(other, None)  # el mismo jugador abrió otro celular: queda el último
                 mics[mid] = {"id": mid, "player_id": p["id"], "name": p["name"], "color": p["color"],
                              "avatar": p.get("avatar", "")}
                 await ws.send_text(json.dumps({"type": "mic_ok", "id": mid, "player": p}, ensure_ascii=False))
@@ -1002,6 +1041,8 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             for k, v in (msg.get("options") or {}).items():
                 if k in room.options:
                     room.options[k] = str(v)[:20] if k == "preset" else _num(v, 0, 1.5, room.options[k])
+            await broadcast(room_state())  # sin escribir en el disco: al mover una perilla llegan decenas por segundo
+            return
         elif kind == "control":  # pausa, saltar, adelantar: lo ejecuta la tele
             await broadcast({"type": "control", "action": msg.get("action"), "value": msg.get("value")})
             return

@@ -1,5 +1,27 @@
 [
   {
+    "version": "3.6.0",
+    "fecha": "2026-12-21",
+    "titulo": "Carpeta para sampler, repetir subiendo la velocidad y corregir los acordes",
+    "items": [
+      "Carpeta para sampler: al guardar las pistas de un tema podés sumar loops de 2 y 4 compases, golpes de batería sueltos, notas del bajo y frases de la voz, ya cortados y con el tempo o la nota en el nombre. Se arrastran a Simpler, Slicex, MPC, Kontakt o una SP-404. Está en las opciones del tema → Pistas para un DAW o un sampler.",
+      "El tempo de las pistas para DAW ahora es el real: antes podía estar corrido un par de bpm y la grilla se iba desfasando a lo largo del tema. Si ya habías guardado pistas, conviene guardarlas de nuevo.",
+      "Ensayo → Pausa → Practicar una parte: arranca lento y sube 5 % cada tantas vueltas, sin cortar, hasta la velocidad que elijas.",
+      "Pregunta y respuesta: una vuelta suena el tema y en la otra tocás vos, solo con el metrónomo.",
+      "Las partes que repetís se guardan con nombre en cada tema, y el principio y el final se acomodan solos al pulso.",
+      "Ensayo → Pausa → Corregir acordes y compás: cambiás un acorde (o todos los iguales), el compás de 2 a 7, dónde cae el 1 y el pulso. Queda guardado y siempre se puede volver a lo original.",
+      "El cifrado de cada tema en PDF, en tu tono, y la mezcla que armaste en MP3 (desde Mezcla). Los dos quedan en Música.",
+      "Los temas sin cifrado de internet también tienen partes (estrofa, estribillo, instrumental), sacadas de la letra.",
+      "Guitarra: corregidas las formas de varios acordes (dim7, m7b5, 9, 11), y si con cejilla el tema sale casi todo con acordes abiertos, te avisa en cuál.",
+      "Metrónomo: tres sonidos, corcheas y cuenta de uno o dos compases, en Ajustes → Músicos.",
+      "Celular como micrófono: si se corta y vuelve a mitad de un tema, la voz vuelve sola, y la tele avisa si no volvió. Si el navegador no puede mandar el sonido, ahora lo dice.",
+      "Placas de video de 6 u 8 GB: ahora se deja libre una parte según la placa, y no 4 GB fijos.",
+      "Si no queda lugar en el disco o un modelo se bajó dañado, la app lo dice o lo arregla sola en vez de fallar una y otra vez.",
+      "Ajustes → Esta PC → Datos para pedir ayuda: copia lo necesario para contar un problema, sin tu nombre ni tus carpetas.",
+      "Muchos arreglos chicos: los nombres de las partes de un dueto se guardan siempre, los avisos ya no se pierden cuando son muchos, y al saltar de lugar el metrónomo sigue en su sitio."
+    ]
+  },
+  {
     "version": "3.5.0",
     "fecha": "2026-12-20",
     "titulo": "Ensayo más claro y una app más liviana",

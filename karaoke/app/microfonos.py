@@ -29,6 +29,7 @@ def parse(key: str) -> tuple[str, str, str]:
 
 class Mics(QObject):
     changed = Signal()
+    lost = Signal(str)  # se cortó el celular de alguien que está cantando (su nombre)
 
     def __init__(self, motor: Motor, parent: QObject | None = None):
         super().__init__(parent)
@@ -37,6 +38,7 @@ class Mics(QObject):
         self.outs: list[dict[str, Any]] = []
         self.phones: dict[str, dict[str, Any]] = {}
         self.voices: dict[str, int] = {}  # clave -> voz del motor
+        self.wanted: set[str] = set()  # lo que pidió el escenario: un celular que se corta y vuelve se reabre solo
         self.error = ""
         self.phone_audio = True
 
@@ -69,8 +71,13 @@ class Mics(QObject):
         now = {m["id"]: m for m in mics}
         for pid in [p for p in self.phones if p not in now]:
             self._close(f"phone:{pid}")
+            if f"phone:{pid}" in self.wanted:
+                self.lost.emit(self.phones[pid]["name"])
         if now != self.phones:
             self.phones = now
+            for k in self.wanted:
+                if parse(k)[0] == "phone" and k not in self.voices:
+                    self._open(k)
             self.changed.emit()
 
     def phone_voice(self, num: int, rate: int, pcm: bytes) -> None:
@@ -81,7 +88,7 @@ class Mics(QObject):
 
     def use(self, keys: list[str]) -> None:
         """Deja abiertas solo estas fuentes."""
-        want = {k for k in keys if parse(k)[0] != "none"}
+        self.wanted = want = {k for k in keys if parse(k)[0] != "none"}
         for k in [k for k in self.voices if k not in want]:
             self._close(k)
         self.error = ""

@@ -225,7 +225,9 @@ Window {
             id: toasts
             anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(110) }
             spacing: Theme.px(12)
-            function add(t) { if (children.length > 4) return; toastC.createObject(toasts, { text: t }) }
+            property var waiting: [] // con cinco en pantalla, los demás esperan su lugar
+            function add(t) { if (children.length > 4) { if (waiting.length < 20) waiting.push(t); return } toastC.createObject(toasts, { text: t }) }
+            function more() { while (waiting.length && children.length <= 4) toastC.createObject(toasts, { text: waiting.shift() }) }
             Component {
                 id: toastC
                 Rectangle {
@@ -235,6 +237,7 @@ Window {
                     width: Math.min(tt.implicitWidth + Theme.px(64), Theme.px(1300)); height: tt.implicitHeight + Theme.px(34); radius: Theme.px(24); color: "#f2ffffff"
                     T { id: tt; anchors.centerIn: parent; width: Math.min(implicitWidth, Theme.px(1230)); text: to.text; size: 26; color: Theme.ink; wrapMode: Text.Wrap }
                     SequentialAnimation on opacity { NumberAnimation { from: 0; to: 1; duration: 160 } PauseAnimation { duration: 2600 + to.text.length * 25 } NumberAnimation { to: 0; duration: 260 } ScriptAction { script: to.destroy() } }
+                    Component.onDestruction: Qt.callLater(toasts.more)
                 }
             }
         }

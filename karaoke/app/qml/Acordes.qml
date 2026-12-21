@@ -33,6 +33,7 @@ Dialog {
         Btn { id: go; text: "Usar ese enlace"; primary: true; enabled: link.text.trim().startsWith("https://"); onActivated: { app.redoChords(m.sid, link.text.trim(), false); m.done(true) } }
         Btn { text: m.looking ? "Buscando…" : "Ver otras versiones"; preferred: true; enabled: !m.looking && !m.found
             onActivated: { m.looking = true; app.call("GET", "/api/songs/" + m.sid + "/chords/options", {}, (r, e) => { if (m) { m.looking = false; m.found = r || [] } }) } }
+        Btn { text: "Cifrado en PDF"; icon: 0xE749; visible: !!m.v.chords && m.state !== "none"; onActivated: { app.savePdf(m.sid, 0, 0); m.done(true) } }
         Btn { text: "Solo del audio"; onActivated: { app.redoChords(m.sid, "", true); m.done(true) } }
     }
 }

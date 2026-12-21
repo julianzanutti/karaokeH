@@ -42,6 +42,7 @@ IDLE = 180  # segundos sin trabajo para soltar la placa de video
 # prioridad de cada trabajo de la GPU: menor = antes
 PRIO = {"voice": 0, "lyrics": 1, "refine": 5, "backing": 8}
 TRIES = 4  # si un tema falla se reintenta solo 3 veces; recién al cuarto intento queda con error
+NEED_DISK = 1.5  # GB libres para empezar un tema (video, pistas y lo provisorio)
 WAIT = [15, 45, 90]  # segundos antes de cada reintento
 STEMS = ("vocals", "drums", "bass", "other")
 # Confianza de la alineación por debajo de la cual se duda de la letra de internet. Medido con 11 temas: la letra
@@ -535,6 +536,9 @@ class Pipeline:
                 self.s.device = "cpu"
                 pesos.unload()
                 n = self._tries[str(sid)] = n - 1
+            no_disk = _disk_full(e)
+            if no_disk:
+                n = self._tries[str(sid)] = TRIES  # insistir no hace lugar: se avisa enseguida
             full = job not in ("lyrics", "backing")  # un paso del tema entero (no un pedido corto de letra o coros)
             if n < TRIES:
                 wait = WAIT[max(1, min(n, len(WAIT))) - 1]
@@ -565,7 +569,7 @@ class Pipeline:
                 what = "rehacer la letra" if job == "lyrics" else "terminar de separar los instrumentos"
                 self.notify({"type": "notice", "text": f"No se pudo {what}: {_friendly(e)}"})
             else:
-                self._set(sid, status="error", error=f"No se pudo después de {TRIES} intentos: {_friendly(e)}",
+                self._set(sid, status="error", error=_friendly(e) if no_disk else f"No se pudo después de {TRIES} intentos: {_friendly(e)}",
                           stage="Error", avail=0)
             if broken:
                 threading.Timer(1.5, lambda: os._exit(3)).start()
@@ -634,6 +638,8 @@ class Pipeline:
         if not song:
             return
         d = self.s.song_dir(sid)
+        if shutil.disk_usage(self.s.data_dir).free < NEED_DISK * 2**30:
+            raise DiskFull()
         d.mkdir(parents=True, exist_ok=True)
         own_file = song["url"].startswith("file:")
         if not ((d / "meta.json").exists() and audio_file(d)):
@@ -736,7 +742,8 @@ class Pipeline:
         music = Path.home() / "Music"
         return (music if music.exists() else Path.home()) / "KaraokeH - Pistas"
 
-    def export_daw(self, sid: int, midi: bool = False, say: Callable[[float, str], None] | None = None) -> Path:
+    def export_daw(self, sid: int, midi: bool = False, sampler: bool = False,
+                   say: Callable[[float, str], None] | None = None) -> Path:
         from . import daw
 
         song = self.db.get_song(sid)
@@ -744,11 +751,34 @@ class Pipeline:
             raise RuntimeError("Ese tema ya no está")
         if not has_stems(self.s.song_dir(sid) / "stems"):
             raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
-        return daw.export(self.s.song_dir(sid), self.daw_root(), song, midi=midi, say=say)
+        return daw.export(self.s.song_dir(sid), self.daw_root(), song, midi=midi, sampler=sampler, say=say)
+
+    def export_mix(self, sid: int, mix: dict[str, Any], key: int, tempo: float) -> Path:
+        from . import mezcla
+        from .variants import make_variant, normalize
+
+        song = self.db.get_song(sid)
+        d = self.s.song_dir(sid)
+        if not song or not has_stems(d / "stems"):
+            raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
+        key, tempo = normalize(key, tempo)
+        folder = d / make_variant(d / "stems", key, tempo)
+        return mezcla.export(folder, self.daw_root().with_name("KaraokeH - Mezclas"), song["artist"],
+                             song["track"] or song["title"], mix, key, tempo)
+
+    def save_chord_edits(self, sid: int, ed: dict[str, Any]) -> None:
+        from . import correcciones as C
+
+        d = self.s.song_dir(sid)
+        if ed:
+            write_json(d / C.EDITS, ed)
+        else:
+            (d / C.EDITS).unlink(missing_ok=True)
+        self._bump(sid, bpm=(C.load(d) or {}).get("bpm") or 0)
 
     def _auto_daw(self, sid: int) -> None:
         try:
-            out = self.export_daw(sid, bool(self.pref("daw_midi", False)))
+            out = self.export_daw(sid, bool(self.pref("daw_midi", False)), bool(self.pref("daw_sampler", False)))
             log.info("Tema %s: pistas para DAW en %s", sid, out)
         except Exception as e:  # noqa: BLE001 - un extra: el tema queda listo igual
             log.warning("No se pudieron guardar las pistas de %s: %s", sid, e)
@@ -923,7 +953,7 @@ class Pipeline:
                         del self._chord_want[sid]
 
     def _chords(self, sid: int, url: str = "", offline: bool = False, sheet: dict | None = None) -> dict | None:
-        from . import acordes
+        from . import acordes, correcciones
 
         try:
             song = self.db.get_song(sid)
@@ -938,7 +968,8 @@ class Pipeline:
             data = acordes.analyze(d, song["artist"], song["track"] or song["title"], lyrics, sheet,
                                    online=not offline and self.pref("chords_online", True))
             write_json(d / "acordes.json", data)
-            self._bump(sid, chords="web" if data["sheet"] else "audio", bpm=data["bpm"], song_key=data["key"])
+            self._bump(sid, chords="web" if data["sheet"] else "audio",
+                       bpm=(correcciones.load(d) or data)["bpm"], song_key=data["key"])
             if url:
                 self.notify({"type": "notice", "text": f"Acordes nuevos: {song['track'] or song['title']}"})
             return data
@@ -1053,13 +1084,27 @@ class Pipeline:
         return data
 
 
+class DiskFull(RuntimeError):
+    pass
+
+
+def _disk_full(e: BaseException) -> bool:
+    return isinstance(e, DiskFull) or (isinstance(e, OSError) and (e.errno == 28 or getattr(e, "winerror", 0) == 112)) \
+        or "no space left on device" in str(e).lower()
+
+
 def _friendly(e: Exception) -> str:
     import re
+
+    if _disk_full(e):
+        return "No queda lugar en el disco. Borrá temas o archivos que no uses y tocá Reintentar."
 
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "").strip()
     low = msg.lower()
     if "private video" in low or "video unavailable" in low:
         return "El video es privado o no está disponible."
+    if "sign in to confirm" in low and "bot" in low:
+        return "YouTube está controlando que no seamos un robot. Suele pasar solo: probá de nuevo en un rato."
     if "sign in to confirm" in low:
         return "YouTube pide iniciar sesión para este video (restricción de edad o de país)."
     if "out of memory" in low:

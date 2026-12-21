@@ -178,7 +178,7 @@ class Room(QObject):
         self.retry.setInterval(400)
         self.retry.timeout.connect(self._open)
         self.ok = False
-        self._pending: list[str] = []
+        self._pending: list[tuple[float, str]] = []
 
     def start(self) -> None:
         self._open()
@@ -192,8 +192,9 @@ class Room(QObject):
         self.ok = True
         self.retry.stop()
         self.send({"type": "hello", "role": "tv"})
-        for t in self._pending:
-            self.ws.sendTextMessage(t)
+        for at, t in self._pending:
+            if time.monotonic() - at < 10:  # lo que se pidió hace más ya no va: arrancaría un tema a destiempo
+                self.ws.sendTextMessage(t)
         self._pending.clear()
         self.status.emit(True)
 
@@ -213,7 +214,7 @@ class Room(QObject):
         if self.ok:
             self.ws.sendTextMessage(t)
         else:
-            self._pending.append(t)
+            self._pending.append((time.monotonic(), t))
 
     def stop(self) -> None:
         self.retry.stop()

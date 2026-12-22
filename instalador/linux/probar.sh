@@ -15,8 +15,9 @@ Xvfb :97 -screen 0 1920x1080x24 >/dev/null 2>&1 &
 trap "kill $!" EXIT
 sleep 2
 
-contesta() {
-  "$PY" -I -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8765/api/info', timeout=3).read().decode())" 2>/dev/null
+contesta() {  # sin curl (no está en todas) ni el Python de KaraokeH (instalar.sh creería que la app sigue abierta)
+  timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8765 && printf "GET /api/info HTTP/1.0\r\nHost: 127.0.0.1:8765\r\n\r\n" >&3 && cat <&3' \
+    2>/dev/null | grep -a '"version"'
 }
 esperar() { for _ in $(seq 90); do contesta > "$OUT/info.json" && return 0; sleep 2; done; return 1; }
 andando() { [[ "$(readlink /proc/[0-9]*/exe 2>/dev/null)" == *"$(readlink -f "$DEST")/runtime/"* ]]; }

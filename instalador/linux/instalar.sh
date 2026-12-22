@@ -43,10 +43,12 @@ main() {
   local glibc; glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d' ' -f2 || true)
   [ "$(printf '%s\n' 2.35 "${glibc:-0}" | sort -V | head -1)" = 2.35 ] ||
     falla "Este Linux es viejo para KaraokeH: hace falta Ubuntu 22.04, Mint 21, Debian 12, Fedora 36 o más nuevo."
-  if [ -n "$ACTUALIZAR" ]; then
-    for _ in $(seq 60); do abierta || break; sleep 0.5; done
-  fi
-  ! abierta || falla "KaraokeH está abierto. Cerralo y volvé a intentar."
+  local intentos=1; [ -z "$ACTUALIZAR" ] || intentos=60  # al actualizarse se está cerrando: hasta 30 segundos
+  while abierta; do
+    intentos=$((intentos - 1))
+    [ $intentos -gt 0 ] || falla "KaraokeH está abierto. Cerralo y volvé a intentar."
+    sleep 0.5
+  done
 
   echo "Instalando KaraokeH en $DEST"
   rm -rf "$DEST.nueva" "$DEST.vieja"

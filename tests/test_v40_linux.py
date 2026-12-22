@@ -371,6 +371,15 @@ def test_readme_asks_for_the_same_packages_as_the_script():
     assert "en prueba" in readme.splitlines()[0]
 
 
+def test_nothing_passes_for_an_open_app_while_updating():
+    """instalar.sh da por abierta a la app si algo corre desde runtime/: decide con el mismo control con que espera, y
+    probar.sh no pregunta con ese Python."""
+    body = (LINUX / "instalar.sh").read_text("utf-8").split("main() {", 1)[1]
+    assert len(re.findall(r"\babierta\b", body)) == 1 and "while abierta; do" in body
+    ask = re.search(r"^contesta\(\) \{.*?^\}", (LINUX / "probar.sh").read_text("utf-8"), re.S | re.M)[0]
+    assert "$PY" not in ask and "runtime" not in ask
+
+
 def test_workflow_publishes_what_the_updater_looks_for():
     yaml = pytest.importorskip("yaml")
     w = yaml.safe_load((ROOT / ".github/workflows/linux.yml").read_text("utf-8"))

@@ -14,7 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
-from ..config import OUT, ffmpeg_exe, out_root
+from ..config import OUT, ffmpeg_exe, last_words, out_root
 
 log = logging.getLogger("karaoke.tomas")
 MIN = 10.0  # segundos: menos que eso no es una toma, es una prueba
@@ -64,7 +64,7 @@ def save(folder: Path, out: Path, voice: float, music: float, fmt: str, title: s
                        capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     if r.returncode:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError(r.stderr.strip()[-200:] or "no se pudo escribir")
+        raise RuntimeError(last_words(r.stderr) or "no se pudo escribir")
     tmp.replace(out)
     return out
 

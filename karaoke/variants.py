@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .config import ffmpeg_exe
+from .config import ffmpeg_exe, last_words
 
 # sin ventana y con menos prioridad: se hace mientras suena un tema y el sonido va primero
 QUIET = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -71,7 +71,7 @@ def make_variant(stems: Path, key: int, tempo: float, progress: Callable[[float]
                 cmd[cmd.index("-af") + 1] = simple_filter(pitch, tempo)
                 r = subprocess.run(cmd, capture_output=True, text=True, creationflags=QUIET)
             if r.returncode != 0:
-                raise RuntimeError(f"No se pudo cambiar el tono: {r.stderr.strip()[-300:]}")
+                raise RuntimeError(f"No se pudo cambiar el tono: {last_words(r.stderr, 300)}")
         done[0] += 1
         if progress:
             progress(done[0] / len(sources))

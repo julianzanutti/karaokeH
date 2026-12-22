@@ -101,6 +101,19 @@ def load_settings() -> Settings:
     return s
 
 
+# Las carpetas de un archivo, con el nombre del usuario adentro: los errores los ven también los celulares. Los enlaces no.
+FOLDERS = re.compile(r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]+|(?<![\w:/.])/(?=\S)|[^\s\\/:'"]+\\+)(?:[^\\/:*?"<>|\n]+[\\/]+)+""")
+
+
+def no_folders(text: str) -> str:
+    return FOLDERS.sub("", text)
+
+
+def last_words(err: str | bytes, n: int = 200) -> str:
+    """El final de lo que dijo ffmpeg. Las carpetas se sacan antes de cortar: media ruta ya no se reconoce como ruta."""
+    return no_folders(err.decode("utf-8", "replace") if isinstance(err, bytes) else err).strip()[-n:]
+
+
 def ffmpeg_exe() -> str:
     """ffmpeg del sistema o, si no hay, el que trae imageio-ffmpeg copiado como tools/ffmpeg(.exe) y puesto en
     el PATH (audio-separator y pydub lo buscan por nombre)."""

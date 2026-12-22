@@ -35,7 +35,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import sonido, variants, youtube
-from .config import OUT, Settings, out_root
+from .config import OUT, Settings, no_folders, out_root
 from .db import DB
 
 log = logging.getLogger("karaoke.pipeline")
@@ -1513,10 +1513,6 @@ def _no_net(low: str) -> bool:
     return any(x in low for x in ("getaddrinfo", "connection", "failed to resolve", "timed out", "unreachable"))
 
 
-# Las carpetas de un archivo, con el nombre del usuario adentro: el mensaje también lo ven los celulares. Los enlaces no.
-FOLDERS = re.compile(r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]+|(?<![\w:/.])/(?=\S)|[^\s\\/:'"]+\\+)(?:[^\\/:*?"<>|\n]+[\\/]+)+""")
-
-
 def _friendly(e: Exception) -> str:
     if _disk_full(e):
         return "No queda lugar en el disco. Borrá temas o archivos que no uses y tocá Reintentar."
@@ -1533,4 +1529,4 @@ def _friendly(e: Exception) -> str:
         return "La placa de video se quedó sin memoria. Cerrá juegos y otros programas que la usen y tocá Reintentar."
     if _no_net(low):
         return "Sin conexión a internet."
-    return FOLDERS.sub("", msg)[:300]
+    return no_folders(msg)[:300]

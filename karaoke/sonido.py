@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import ffmpeg_exe
+from .config import ffmpeg_exe, last_words
 
 SR = 44100
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -18,7 +18,7 @@ def decode(src: Path, sr: int = SR, channels: int = 2) -> np.ndarray:
                         "-f", "f32le", "-"], capture_output=True, creationflags=NO_WINDOW)
     x = np.frombuffer(r.stdout, np.float32)
     if len(x) < sr * channels // 2:
-        raise RuntimeError("No se pudo leer el audio: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
+        raise RuntimeError("No se pudo leer el audio: " + last_words(r.stderr))
     return x[: len(x) // channels * channels].reshape(-1, channels).T.copy()
 
 

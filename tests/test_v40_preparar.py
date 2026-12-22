@@ -382,17 +382,30 @@ def test_messages_do_not_carry_folders(tmp_path):
     from karaoke import sonido
     from karaoke.pipeline import _friendly
 
-    f = tmp_path / "Ana Pérez" / "audio.m4a"
-    f.parent.mkdir()
+    f = tmp_path / "Ana Pérez" / ("carpeta " * 8 + "larga") / "audio.m4a"  # tan larga que el mensaje se corta en el medio
+    f.parent.mkdir(parents=True)
     f.write_bytes(b"esto no es audio" * 50)
     with pytest.raises(RuntimeError) as e:
         sonido.decode(f)
     said = _friendly(e.value)
-    assert said.startswith("No se pudo leer el audio") and "Pérez" not in said and tmp_path.name not in said
+    assert said.startswith("No se pudo leer el audio") and "Pérez" not in said and "carpeta" not in said and tmp_path.name not in said
+    assert "audio.m4a" in said
     for text, out in {r"No abre C:\Casa\Ana P\x\a.wav: roto": "No abre a.wav: roto", "'C:\\\\Casa\\\\Ana\\\\a.wav'": "'a.wav'",
                       "No abre /home/ana/.local/a.wav: roto": "No abre a.wav: roto", "D:/x/y/a.wav": "a.wav",
                       "Mirá https://youtu.be/a/b/c y/o esto": "Mirá https://youtu.be/a/b/c y/o esto"}.items():
         assert _friendly(RuntimeError(text)) == out
+
+
+def test_long_messages_lose_the_folders_before_being_cut():
+    """En Mac y Linux, media ruta (sin la barra del principio) ya no parece una ruta y se veía el nombre."""
+    from karaoke.config import last_words, no_folders
+
+    said = ("Error opening input file /Volumes/disco/ana/" + "carpeta/" * 12 + "ana/audio.m4a.\n"
+            "Error opening input files: Invalid data found when processing input\n")
+    assert "ana/" in no_folders(said[-160:])  # cortar primero la dejaba
+    for err in (said, said.encode()):
+        assert last_words(err, 160) == ("Error opening input file audio.m4a.\n"
+                                        "Error opening input files: Invalid data found when processing input")
 
 
 def test_leftover_variants_are_dropped_and_nothing_else(tmp_path, monkeypatch):

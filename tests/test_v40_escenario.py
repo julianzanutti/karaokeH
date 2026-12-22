@@ -53,7 +53,11 @@ def app(tmp_path, monkeypatch):
     a.players = [{"id": 7, "name": "Ana", "avatar": "A", "color": "#fff"}, {"id": 8, "name": "Beto", "avatar": "B", "color": "#fff"}]
     a.qt = qt
     yield a
-    a.loader.cancel()  # hay un solo motor: si la app de una prueba queda esperando, le saca la carga a la siguiente
+    # hay un solo motor: si la app de una prueba deja algo pendiente, le saca la carga a la siguiente. Los avisos en camino
+    # (el detalle del tema) se atienden acá, sin tema puesto, y no cuando la siguiente ya está cargando
+    a.stage.item = None
+    qt.processEvents()
+    a.loader.cancel()
     for t in a.findChildren(QTimer):
         t.stop()
     a.motor.close()

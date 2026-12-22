@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .config import ffmpeg_exe
+from .config import ffmpeg_exe, last_words
 from .daw import safe_name
 from .sonido import NO_WINDOW
 
@@ -74,6 +74,6 @@ def export(folder: Path, out_root: Path, artist: str, track: str, mix: dict[str,
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     if r.returncode:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"No se pudo guardar la mezcla: {r.stderr.strip()[-200:]}")
+        raise RuntimeError(f"No se pudo guardar la mezcla: {last_words(r.stderr)}")
     tmp.replace(out)
     return out

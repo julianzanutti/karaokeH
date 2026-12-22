@@ -1,5 +1,6 @@
 """Publica una versión: controla que no se escape nada privado, arma el instalador, sube el código y crea la versión en
-GitHub. A los que ya tienen KaraokeH les aparece el botón Actualizar.
+GitHub. A los que ya tienen KaraokeH les aparece el botón Actualizar. Lo de Mac y Linux lo arma GitHub solo, al rato
+(.github/workflows), y recién ahí les aparece a ellos.
 
   python instalador/publicar.py 3.1.1 "Qué cambió"
 
@@ -87,7 +88,9 @@ def main() -> None:
     run("git", "push", "-u", "origin", "HEAD")
     run(gh, "release", "create", f"v{version}", ROOT / "instalador/salida/KaraokeH-Instalador.exe", "--repo", repo[1],
         "--title", f"KaraokeH {version}", "--notes", notes, "--target", run("git", "rev-parse", "HEAD"), show=True)
-    print(f"\nPublicada. Para instalar desde cero:\nhttps://github.com/{repo[1]}/releases/latest/download/KaraokeH-Instalador.exe")
+    print(f"\nPublicada. Para instalar desde cero:\nhttps://github.com/{repo[1]}/releases/latest/download/KaraokeH-Instalador.exe"
+          f"\n\nEn una hora, más o menos, GitHub le suma KaraokeH-Mac.dmg y KaraokeH-Linux.tar.gz. Si alguno falla, avisa acá:"
+          f"\nhttps://github.com/{repo[1]}/actions")
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ class News(QObject):
                     self._step.emit(p)
 
             try:
-                self._ready.emit(actualizar.download(new, say))
+                self._ready.emit(actualizar.unpack(actualizar.download(new, say)))
             except Exception as e:  # noqa: BLE001
                 log.warning("No se pudo bajar la versión nueva: %s", e)
                 self._ready.emit(None)
@@ -125,7 +125,7 @@ class News(QObject):
         threading.Thread(target=work, daemon=True).start()
 
     def _progress(self, p: float) -> None:
-        self.busy = f"Bajando {p:.0%}"
+        self.busy = f"Bajando {p:.0%}" if p < 1 else "Preparando…"
         self.changed.emit()
 
     def _launch(self, setup: object) -> None:

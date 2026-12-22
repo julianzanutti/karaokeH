@@ -24,6 +24,49 @@ def already_open() -> bool:
     return True
 
 
+def already_open_linux() -> bool:
+    """Lo mismo en Linux: la primera deja un timbre (un socket con nombre que no ocupa lugar en el disco) y la que llega
+    después lo toca y se va."""
+    import socket
+
+    name = f"\0karaokeh-{os.getuid()}"
+    main.bell = s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(name)
+    except OSError:
+        try:
+            s.connect(name)
+        except OSError:
+            main.bell = None  # no contesta nadie: mejor abrir que quedarse afuera
+        return main.bell is not None
+    s.listen(4)
+    s.setblocking(False)
+    return False
+
+
+def linux_window(window) -> None:
+    """Atiende el timbre (trae la ventana al frente) y pide que la pantalla no se apague mientras KaraokeH esté abierto."""
+    from PySide6.QtCore import QSocketNotifier, Qt
+    from PySide6.QtDBus import QDBusConnection, QDBusMessage
+
+    def ring(*_) -> None:
+        try:
+            main.bell.accept()[0].close()
+        except OSError:
+            return
+        window.setWindowStates(window.windowStates() & ~Qt.WindowState.WindowMinimized)
+        window.raise_()
+        window.requestActivate()
+
+    if main.bell:
+        main.notifier = QSocketNotifier(main.bell.fileno(), QSocketNotifier.Type.Read)
+        main.notifier.activated.connect(ring)
+    ask = QDBusMessage.createMethodCall("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                                        "org.freedesktop.ScreenSaver", "Inhibit")
+    ask.setArguments(["KaraokeH", "Karaoke en pantalla"])
+    QDBusConnection.sessionBus().send(ask)  # vale hasta que la app se cierra
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="karaokeh", description="KaraokeH")
     ap.add_argument("--data-dir", type=Path, help="carpeta de los temas (por defecto, library/)")
@@ -42,6 +85,8 @@ def main() -> int:
         # que la Mac no se duerma ni apague la pantalla mientras KaraokeH esté abierto
         subprocess.Popen(["caffeinate", "-dimsu", "-w", str(os.getpid())], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
+    elif sys.platform == "linux" and already_open_linux():
+        return 0
     if a.software:
         os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_MEDIA_BACKEND", "ffmpeg")
@@ -77,6 +122,7 @@ def main() -> int:
 
     qt = QGuiApplication(sys.argv[:1])
     qt.setApplicationName("KaraokeH")
+    qt.setDesktopFileName("karaokeh")  # en Linux, de ahí sale el ícono de la barra
     here = Path(__file__).parent
     qt.setWindowIcon(QIcon(str(here / "bin" / "karaokeh.ico")))
 
@@ -97,6 +143,8 @@ def main() -> int:
         brain.stop()
         return 1
     app.start()
+    if sys.platform == "linux":
+        linux_window(engine.rootObjects()[0])
     from PySide6.QtCore import QTimer
 
     watch = QTimer()  # si la IA se cae (por ejemplo, la placa de video se trabó) se vuelve a prender sola

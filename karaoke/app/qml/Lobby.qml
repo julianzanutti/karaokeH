@@ -9,8 +9,9 @@ Page {
     readonly property bool practice: lb.practicing
     readonly property bool rehearse: app.appMode === "ensayo"
     hints: (rehearse ? [["ok", "Elegir"], ["lr", "Cambiar"], ["lb", ""], ["rb", "Instrumento"]] : [["ok", "Elegir"], ["lr", "Cambiar"]]).concat([["start", practice ? "¡A tocar!" : "¡A cantar!"], ["back", "Volver"]])
-    function opened() { lb.open(params.sid); ui.lastSong = params.sid; Nav.focus(goBtn, true) }
-    function closed() { lb.close() }
+    function opened() { lb.open(params.sid); ui.lastSong = params.sid; notes.text = o.notes || ""; Nav.focus(goBtn, true) }
+    function closed() { app.takeObj.stop_play(); saveNotes(); lb.close() }
+    function saveNotes() { if (notes.text !== (lb.options.notes || "")) lb.setOption("notes", notes.text) }
     function sing() { if (lb.isReady) { app.sfx("select"); lb.sing() } else { app.sfx("error"); app.toast(lb.message || "Se están cargando las pistas") } }
     function input(a) {
         if (a === "start") { sing(); return true }
@@ -30,7 +31,8 @@ Page {
         Cover { width: Theme.px(250); height: Theme.px(141); source: p.song.cover || ""; label: p.song.title || ""; seed: p.song.sid || 0 }
         Column { anchors.verticalCenter: parent.verticalCenter; width: head.width - Theme.px(250 + 60) - (insts.visible ? insts.width : 0)
             T { text: p.song.artist || ""; title: true; size: 28; color: Theme.gold; width: parent.width; elide: Text.ElideRight }
-            T { text: p.song.title || ""; title: true; size: 62; width: parent.width; fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.px(34); elide: Text.ElideRight } }
+            T { text: p.song.title || ""; title: true; size: 62; width: parent.width; fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.px(34); elide: Text.ElideRight }
+            T { visible: p.practice && !!p.lb.history.text; text: p.lb.history.text || ""; size: 21; color: Theme.soft; width: parent.width } }
     }
     // ---- ¿qué se ensaya? voz (karaoke) o un instrumento
     Row {
@@ -169,9 +171,11 @@ Page {
         visible: pane.visible
         anchors { left: pane.left; top: pane.bottom; topMargin: Theme.px(14) }
         width: pane.width; spacing: Theme.px(12)
-        Field { id: notes; width: parent.width - pistasBtn.width - Theme.px(12); height: Theme.px(54); size: 20; hint: "Notas del ensayo (ej.: «en el puente baja», «cejilla 3»)"; icon: 0xE70F
-            text: p.o.notes || ""; onAccepted: p.lb.setOption("notes", text); onActiveFocusChanged: if (!activeFocus && text !== (p.o.notes || "")) p.lb.setOption("notes", text) }
-        Btn { id: pistasBtn; size: 19; icon: 0xE74E; text: "Pistas para DAW"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.dialog("Pistas", { sid: p.song.sid }) }
+        Field { id: notes; width: parent.width - pistasBtn.width - tuneBtn.width - (scaleBtn.visible ? scaleBtn.width + Theme.px(12) : 0) - Theme.px(24); height: Theme.px(54); size: 20; hint: "Notas del ensayo (ej.: «en el puente baja», «cejilla 3»)"; icon: 0xE70F
+            onAccepted: p.saveNotes(); onFocusedChanged: if (!focused) p.saveNotes() }
+        Btn { id: tuneBtn; size: 19; icon: 0xE720; text: "Afinador"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.dialog("Afinador", { instrument: p.lb.instrument, cents: pane.ci.cents || 0 }) }
+        Btn { id: scaleBtn; visible: p.lb.instrument !== "bateria" && !!(pane.ci.scale || {}).name; size: 19; text: "Escala"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.dialog("Escala", { instrument: p.lb.instrument, scale: pane.ci.scale }) }
+        Btn { id: pistasBtn; size: 19; icon: 0xE74E; text: "Pistas DAW"; anchors.verticalCenter: parent.verticalCenter; onActivated: ui.dialog("Pistas", { sid: p.song.sid }) }
     }
     // ---- cómo suena
     Rectangle {
@@ -188,6 +192,9 @@ Page {
                     T { text: parent.label; size: 22; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter; width: Theme.px(128) }
                     Item { id: hold; anchors { left: parent.left; leftMargin: Theme.px(132); right: parent.right } height: parent.height } }
                 Opt { label: "Tono"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.key; options: { const a = []; for (let k = -6; k <= 6; k++) a.push({ v: k, t: k === 0 ? "Original" : (k > 0 ? "+" + k + " más agudo" : k + " más grave") }); return a } onPicked: v => p.lb.setOption("key", v) } }
+                Btn { visible: p.lb.fitKey.key !== undefined; size: 21; tint: Theme.gold; text: "A " + (p.lb.fitKey.who || "") + " le queda más cómodo en " + (p.lb.fitKey.key > 0 ? "+" : "") + (p.lb.fitKey.key || "el original"); onActivated: p.lb.setOption("key", p.lb.fitKey.key) }
+                Opt { label: "Afinación"; visible: p.practice; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.cents || 0
+                    options: { const off = -(pane.ci.cents || 0), s = new Set([off, p.o.cents || 0]); for (let c = -50; c <= 50; c += 5) s.add(c); return [...s].sort((a, b) => a - b).map(c => ({ v: c, t: c === 0 ? (Math.abs(off) >= 4 ? "La del disco" : "Normal") : (c > 0 ? "+" : "") + c + " cents" + (c === off && Math.abs(off) >= 4 ? " · queda en 440" : "") })) } onPicked: v => p.lb.setOption("cents", v) } }
                 Opt { label: "Velocidad"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.tempo; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: t === 100 ? "Normal" : t + " %" }); return a } onPicked: v => p.lb.setOption("tempo", v) } }
                 Opt { label: "Mezcla"; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.preset; options: app.presets.filter(x => x.v !== "con_coros" || p.lb.hasBacking); onPicked: v => p.lb.setOption("preset", v) } }
                 Opt { label: "Voz guía"; visible: !p.practice; height: visible ? Theme.px(54) : 0; Slide { width: parent.width; height: parent.height; value: p.o.guide || 0; onChanged: v => p.lb.setOption("guide", v) } }
@@ -198,6 +205,8 @@ Page {
                 Opt { label: "Partes"; visible: app.modeName === "duo"; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.split; options: [{ v: "auto", t: p.lb.hasDuet ? "Las guardadas" : "Por estrofas" }, { v: "stanza", t: "Estrofas" }, { v: "register", t: "Grave / aguda" }, { v: "line", t: "Línea por línea" }]; onPicked: v => p.lb.setOption("split", v) } }
                 Opt { label: "Turnos"; visible: app.modeName === "relay"; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.relay; options: [{ v: "stanza", t: "Cada estrofa" }, { v: "pair", t: "Cada 2 líneas" }, { v: "line", t: "Cada línea" }]; onPicked: v => p.lb.setOption("relay", v) } }
                 Opt { label: "Micrófono"; visible: !p.practice; height: visible ? Theme.px(54) : 0; Toggle { height: parent.height; on: !p.lb.nomic; onToggled: v => p.lb.setNomic(!v) } }
+                Opt { label: "Grabarme"; visible: p.practice; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.lb.takeMic; options: p.lb.micChoices; onPicked: v => p.lb.setOption("mic", v) } }
+                Opt { label: "Cómo va"; visible: p.practice; height: visible ? Theme.px(54) : 0; Spin { width: parent.width; height: parent.height; size: 22; value: p.o.state || ""; options: [{ v: "", t: "Sin marcar" }, { v: "aprendiendo", t: "📖 Aprendiendo" }, { v: "casi", t: "👌 Casi lista" }, { v: "lista", t: "✅ Lista para tocar" }]; onPicked: v => p.lb.setOption("state", v) } }
                 Opt { label: "Video"; Toggle { height: parent.height; on: !!p.o.video; onToggled: v => p.lb.setOption("video", v) } }
             }
         }
@@ -206,9 +215,10 @@ Page {
     Column {
         anchors { left: modes.left; right: goBtn.left; rightMargin: Theme.px(30); verticalCenter: goBtn.verticalCenter }
         spacing: Theme.px(12)
+        Toma { id: toma; visible: p.practice && (tk.songId === sid || tk.working === "armando"); sid: p.song.sid || 0; what: "Lo tuyo" }
         Btn { visible: !p.practice && slots.n < (app.modes.find(m => m.id === app.modeName) || { max: 1 }).max; icon: 0xE710; text: "Sumar jugador"; size: 24; onActivated: p.lb.addSlot() }
         Repeater { model: p.lb.warnings; T { required property string modelData; text: modelData; size: 23; color: Theme.gold; width: parent.width; wrapMode: Text.Wrap } }
-        Hints { items: p.hints; visible: p.lb.warnings.length < 2 }
+        Hints { items: p.hints; visible: p.lb.warnings.length < 2 && !toma.visible }
     }
     Focusable {
         id: goBtn

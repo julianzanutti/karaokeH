@@ -6,13 +6,14 @@ Los micrófonos, la salida de sonido y los jugadores de cada modo los recuerda l
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
 from pathlib import Path
 from typing import Any
 
-from .config import Settings
+from .config import ROOT, Settings
 
 DEFAULTS: dict[str, Any] = {
     # pantalla
@@ -28,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     "show_next_line": True,
     "countdown": True,
     "show_keys": True,
+    "next_notice": True,  # cerca del final del tema, avisar quién canta después
     # interfaz
     "ui_sounds": True,
     "ui_volume": 0.5,
@@ -51,6 +53,7 @@ DEFAULTS: dict[str, Any] = {
     "anti_feedback": True,
     "noise_gate": 0.35,
     "autotune": "off",
+    "record": True,  # tener grabado lo que se acaba de cantar o tocar (se guarda en un archivo solo si lo piden)
     # juego
     "scoring": True,
     "difficulty": "normal",
@@ -72,6 +75,9 @@ DEFAULTS: dict[str, Any] = {
     "metronome_eighths": False,  # golpes suaves en las corcheas
     "metronome_volume": 0.7,
     "lefty": False,
+    "tuner_a4": 440,  # Hz del La del afinador
+    "sheet_size": 1.0,  # letra y acordes del ensayo
+    "note_lane": True,  # las notas del bajo y los golpes de batería, a medida que vienen
     # rendimiento
     "separation": "alta",
     "backing_vocals": False,
@@ -128,6 +134,8 @@ RANGES: dict[str, tuple[float, float]] = {
     "tv_delay": (0.0, 0.5),
     "noise_gate": (0.0, 1.0),
     "metronome_volume": (0.0, 1.0),
+    "tuner_a4": (430, 446),
+    "sheet_size": (0.7, 1.6),
 }
 APPLIED_TO_SETTINGS = ("separation", "max_height", "whisper_model", "ai_voice", "ai_backing", "ai_band")
 
@@ -145,6 +153,25 @@ def mac_defaults() -> dict[str, Any]:
     return out
 
 
+def pc_defaults(pc: dict[str, Any]) -> dict[str, Any]:
+    """Una PC sin placa (o con una chica) arranca con ajustes que se banca. pc: lo que dejó anotado el instalador."""
+    small = {"separation": "rapida", "whisper_model": "large-v3-turbo"}
+    if pc.get("variant") == "cpu":
+        return {**small, "lite_mode": True}
+    return small if float(pc.get("vram") or 0) < 5 else {}
+
+
+def machine_defaults() -> dict[str, Any]:
+    """Lo que cambia de los valores de fábrica en esta máquina."""
+    if sys.platform == "darwin":
+        return mac_defaults()
+    try:
+        where = ROOT / ("ia" if sys.platform == "linux" else "runtime")  # donde lo deja karaoke/preparar.py
+        return pc_defaults(json.loads((where / "pc.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, AttributeError):  # no se instaló con el instalador
+        return {}
+
+
 class Prefs:
     def __init__(self, settings: Settings):
         self.s = settings
@@ -158,8 +185,8 @@ class Prefs:
                 self.values.update(self._clean(saved, strict=False))
             except (OSError, ValueError):
                 pass
-        elif sys.platform == "darwin":
-            self.values.update(mac_defaults())
+        else:
+            self.values.update(machine_defaults())
         self._apply()
 
     def __getitem__(self, key: str) -> Any:
@@ -177,11 +204,15 @@ class Prefs:
                 if isinstance(d, bool):
                     if not isinstance(v, bool):
                         raise ValueError
-                elif isinstance(d, (int, float)) and not isinstance(d, bool):
-                    v = type(d)(v) if k not in RANGES else float(v)
+                elif isinstance(d, (int, float)):
+                    v = float(v)
+                    if math.isnan(v):
+                        raise ValueError
+                    if isinstance(d, int):
+                        v = round(v)
                 elif isinstance(d, str):
                     v = str(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 if strict:
                     raise ValueError(f"Valor inválido para {k}: {v!r}") from None
                 continue
@@ -213,7 +244,8 @@ class Prefs:
         return self.values
 
     def reset(self) -> dict[str, Any]:
-        return self.update(dict(DEFAULTS))
+        """Como vino: con los ajustes que el instalador eligió para esta máquina, no los de una con buena placa."""
+        return self.update({**DEFAULTS, **machine_defaults()})
 
     def _apply(self) -> None:
         for k in APPLIED_TO_SETTINGS:

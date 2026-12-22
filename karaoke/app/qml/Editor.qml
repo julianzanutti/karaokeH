@@ -7,6 +7,7 @@ Page {
     property var raw: app.songRaw(sid)
     property string tab: "letra"
     property var lines: []
+    property string was: "[]" // la letra como estaba al abrir: si cambió mientras tanto, el cerebro no la pisa
     property int rev: 0 // cambia con cada edición: refresca los renglones
     property bool dirty: false
     property bool words: false // cambió la letra (y no solo los nombres de las partes)
@@ -14,7 +15,7 @@ Page {
     property real pos: -1
     readonly property var names: (raw.options || {}).part_names || ["Voz 1", "Voz 2"]
     function opened() { load() }
-    function load() { app.songDetail(sid, d => { if (!p) return; p.lines = d.lines; p.dirty = p.words = false; p.rev++ }) }
+    function load() { app.songDetail(sid, d => { if (!p) return; p.was = JSON.stringify(d.lines); p.lines = JSON.parse(p.was); p.dirty = p.words = false; p.rev++ }) }
     function closed() { app.previewStop() }
     function refresh() { s = app.songInfo(sid); raw = app.songRaw(sid) }
     Connections { target: app; function onBusyChanged() { if (p && app.songs.rowOf(p.sid) >= -1) p.refresh() } }
@@ -24,6 +25,11 @@ Page {
         return false
     }
     function touch() { dirty = words = true; rev++ }
+    function drop(i) { // al borrar, la lista se arma de nuevo: vuelve a donde estaba
+        const y = lv.contentY, a = lines.slice()
+        a.splice(i, 1); lines = a; touch()
+        Qt.callLater(() => { lv.forceLayout(); lv.contentY = Math.max(0, Math.min(y, lv.contentHeight - lv.height)); const it = lv.itemAtIndex(Math.min(i, p.lines.length - 1)); if (it) Nav.focus(it.bin, true) })
+    }
     function shift(i, d) {
         const r = v => Math.max(0, Math.round((v + d) * 1000) / 1000), l = lines[i]
         l.start = r(l.start); l.end = Math.max(l.start, r(l.end))
@@ -39,7 +45,7 @@ Page {
             if (ws.length === l.words.length) ws.forEach((w, k) => l.words[k].w = w)
             else { const tot = ws.reduce((n, w) => n + w.length + 1, 0) || 1, span = Math.max(0.2, l.end - l.start); let t = l.start; l.words = ws.map(w => { const d = span * (w.length + 1) / tot, o = { w: w, start: t, end: t + d * 0.92 }; t += d; return o }) }
         }
-        app.call("PUT", "/api/songs/" + sid + "/lyrics", { lines: lines }, (r, e) => { if (!p || e) return; app.sfx("great"); app.toast("Letra guardada"); app.forget(sid); p.load() })
+        app.call("PUT", "/api/songs/" + sid + "/lyrics", { lines: lines, was: JSON.parse(was) }, (r, e) => { if (!p || e) return; app.sfx("great"); app.toast("Letra guardada"); app.forget(sid); p.load() })
     }
     function patch(b) { app.call("PATCH", "/api/songs/" + sid, b, () => { if (p) p.refresh() }) }
     function redo(body) { ui.ask("¿Rehacer la letra?", "La letra actual (y las partes del dueto) se reemplazan.", "Rehacer", true, () => app.call("POST", "/api/songs/" + p.sid + "/lyrics", body, (r, e) => { if (!e) app.toast("Rehaciendo la letra: te aviso cuando esté") })) }
@@ -76,7 +82,7 @@ Page {
         Row { visible: p.tab === "partes"; spacing: Theme.px(12)
             Repeater { model: [["stanza", "Por estrofas"], ["register", "Grave / aguda"], ["line", "Línea por línea"], ["chorus", "Estribillo juntos"], ["clear", "Sin partes"]]
                 Btn { required property var modelData; size: 23; text: modelData[1]; onActivated: { const ps = modelData[0] === "clear" ? null : app.autoParts(p.lines, modelData[0], p.sid); p.lines.forEach((l, i) => { if (ps) l.part = ps[i]; else delete l.part }); p.touch() } } }
-            Field { id: pa; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[0]; onTextChanged: p.rename() } Field { id: pb; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; text: p.names[1]; onTextChanged: p.rename() } }
+            Field { id: pa; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; Component.onCompleted: text = p.names[0]; onTextChanged: p.rename() } Field { id: pb; width: Theme.px(210); height: Theme.px(54); size: 23; max: 20; Component.onCompleted: text = p.names[1]; onTextChanged: p.rename() } }
     }
     ListView {
         id: lv
@@ -85,6 +91,7 @@ Page {
         clip: true; spacing: Theme.px(8); cacheBuffer: Theme.px(1500); model: p.lines.length
         delegate: Rectangle {
             id: ln
+            readonly property Item bin: del
             required property int index
             readonly property var l: { p.rev; return p.lines[index] || { text: "", start: 0, end: 0 } }
             readonly property string part: { p.rev; return l.part || "" }
@@ -101,8 +108,8 @@ Page {
             }
             Field { visible: p.tab === "letra"; anchors { left: parent.left; leftMargin: Theme.px(330); right: del.left; rightMargin: Theme.px(12); verticalCenter: parent.verticalCenter } height: Theme.px(58); size: 26
                 Component.onCompleted: text = ln.l.text
-                onTextChanged: if (p.lines[ln.index] && text !== p.lines[ln.index].text) { p.lines[ln.index].text = text; p.dirty = true } }
-            Btn { id: del; visible: p.tab === "letra"; icon: 0xE74D; size: 21; anchors { right: parent.right; rightMargin: Theme.px(12); verticalCenter: parent.verticalCenter } onActivated: { const a = p.lines.slice(); a.splice(ln.index, 1); p.lines = a; p.touch() } }
+                onTextChanged: if (p.lines[ln.index] && text !== p.lines[ln.index].text) { p.lines[ln.index].text = text; p.dirty = p.words = true } }
+            Btn { id: del; visible: p.tab === "letra"; icon: 0xE74D; size: 21; anchors { right: parent.right; rightMargin: Theme.px(12); verticalCenter: parent.verticalCenter } onActivated: p.drop(ln.index) }
             T { visible: p.tab === "partes"; anchors { left: parent.left; leftMargin: Theme.px(210); right: pb2.left; rightMargin: Theme.px(16); verticalCenter: parent.verticalCenter } text: ln.l.text; size: 28 }
             Btn { id: pb2; visible: p.tab === "partes"; width: Theme.px(240); size: 23; anchors { right: parent.right; rightMargin: Theme.px(12); verticalCenter: parent.verticalCenter } primary: ln.part !== ""; tint: ln.part === "a" ? "#ff3d7f" : ln.part === "b" ? "#1c9cc4" : "#c98a00"; text: ln.part === "a" ? p.names[0] : ln.part === "b" ? p.names[1] : ln.part === "ab" ? "Juntos" : "—"
                 onActivated: { p.lines[ln.index].part = ({ a: "b", b: "ab", ab: "a" })[ln.part] || "a"; p.touch() } }

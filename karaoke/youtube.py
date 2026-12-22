@@ -17,9 +17,22 @@ NOISE = re.compile(
 )
 
 
+# Lo que escribe una persona: palabras enteras (Babasonicos, RADIOACTIVE, LosPalmeras, Eminem-Stan).
+WORD = re.compile(r"[a-z]+|[A-Z]+|[A-Z][a-z]+|(?:[A-Z][a-z]{2,}){2,}|[A-Z][a-z][A-Z][a-z]{3,}")
+MAX_LIST = 300  # temas que se agregan de una vez (una lista de YouTube, un pegote de renglones, una carpeta)
+
+
+def _typed(text: str) -> bool:
+    """¿Esas 11 letras son una palabra para buscar, y no el código de un video? Los códigos mezclan mayúsculas, minúsculas
+    y números sin orden. Al 1 % que igual parece una palabra se lo busca: pegando el link entero entra siempre."""
+    words = re.findall(r"[A-Za-z]+", text)
+    return (len(re.findall(r"[0-9]+", text)) <= 1 and max(map(len, words), default=0) >= 4
+            and all(WORD.fullmatch(w) for w in words))
+
+
 def youtube_id(text: str) -> str | None:
     text = text.strip()
-    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text) and not _typed(text):
         return text
     m = YT_ID.search(text)
     return m.group(1) if m else None
@@ -121,8 +134,8 @@ def is_playlist(text: str) -> bool:
     return bool(re.search(r"[?&]list=[A-Za-z0-9_-]+", text)) or "youtube.com/playlist" in text.lower()
 
 
-def playlist(url: str, limit: int = 300) -> dict[str, Any]:
-    """Videos de una lista de YouTube (sin bajarlos): título de la lista y sus temas."""
+def playlist(url: str, limit: int = MAX_LIST) -> dict[str, Any]:
+    """Videos de una lista de YouTube (sin bajarlos): título, temas, cuántos tiene en total y si quedó cortada (cut)."""
     from yt_dlp import YoutubeDL
 
     m = re.search(r"[?&]list=([A-Za-z0-9_-]+)", url)
@@ -144,7 +157,11 @@ def playlist(url: str, limit: int = 300) -> dict[str, Any]:
             "duration": e.get("duration") or 0,
             "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
         })
-    return {"title": info.get("title") or "Lista", "items": items}
+    # si no se llegó al tope se leyó entera, diga lo que diga YouTube (cuenta también los videos borrados o privados)
+    count = int(info.get("playlist_count") or 0)
+    cut = len(info.get("entries") or []) >= limit and count != limit
+    return {"title": info.get("title") or "Lista", "items": items, "total": max(len(items), count) if cut else len(items),
+            "cut": cut}
 
 
 def fetch_info(url: str) -> dict[str, Any]:

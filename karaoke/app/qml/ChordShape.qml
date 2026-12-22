@@ -88,8 +88,8 @@ Item {
     Item {
         id: bs
         visible: cs.instrument === "bajo"
-        anchors { top: cs.showName ? nm.bottom : parent.top; topMargin: Theme.px(10 * cs.unit); horizontalCenter: parent.horizontalCenter }
-        width: Theme.px(300 * cs.unit); height: Theme.px(110 * cs.unit)
+        anchors { top: cs.showName ? nm.bottom : parent.top; topMargin: Theme.px(10 * cs.unit); horizontalCenter: parent.horizontalCenter; horizontalCenterOffset: Theme.px(20 * cs.unit) }
+        width: Theme.px(270 * cs.unit); height: Theme.px(110 * cs.unit)
         readonly property var b: cs.shape && cs.shape.bass ? cs.shape.bass : ({ string: 0, fret: 0, note: "" })
         readonly property real fw: width / 6
         readonly property real sh: height / 4

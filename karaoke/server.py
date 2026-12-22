@@ -9,6 +9,7 @@ manejar la reproducción, pero no borrar, editar ni cambiar ajustes.
 from __future__ import annotations
 
 import asyncio
+import collections
 import io
 import itertools
 import json
@@ -32,7 +33,8 @@ from . import __version__, localfile, youtube
 from .config import ROOT, Settings, settings as default_settings
 from .db import AVATARS, DB
 from .ia import pesos
-from .pipeline import Pipeline, audio_file, has_backing, has_stems, read_json, video_file, write_json
+from .pipeline import (Pipeline, _disk_full, _friendly, audio_file, has_backing, has_stems, read_json, video_file,
+                       write_json)
 from .prefs import Prefs
 
 log = logging.getLogger("karaoke.server")
@@ -45,6 +47,15 @@ LOCAL = {"127.0.0.1", "::1", "localhost", "testclient"}
 # lo que puede hacer un celular además de mirar (método, comienzo de la ruta, final de la ruta)
 PHONE_CAN = [("POST", "/api/songs", None), ("POST", "/api/upload", None), ("POST", "/api/players", None),
              ("PATCH", "/api/players/", None), ("POST", "/api/songs/", "/favorite")]
+MAX_SONGS = 200  # temas de una lista
+STATES = {"", "aprendiendo", "casi", "lista"}  # cómo tiene la banda un tema
+# Paciencia con un cliente que no recibe: un celular sin Wi-Fi se corta (y vuelve solo); la pantalla puede tardar más
+# (cargando un tema, volviendo de suspender) y no tiene a quién molestar.
+PATIENCE, PATIENCE_TV = 8.0, 30.0
+MAX_PENDING = 300  # mensajes sin entregar: más que eso no es una red lenta, no está
+MAX_VOICE = 25  # paquetes de 10 ms: la voz que llega más tarde que eso ya no sirve
+OFFLINE = re.compile(r"getaddrinfo|failed to resolve|name resolution|name or service not known|nodename nor servname|"
+                     r"network is unreachable|connection (?:aborted|refused|reset|error)|timed out|urlopen error", re.I)
 MEDIA_EXT = {".flac", ".mp4", ".jpg", ".json", ".m4a", ".webm", ".mp3", ".ogg", ".opus", ".wav", ".aac"}
 
 
@@ -70,7 +81,9 @@ class Room:
         # mezcla en vivo: voz principal (guía), coros, batería, bajo, resto, volumen general
         self.options: dict[str, Any] = {"guide": guide, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0,
                                         "master": 1.0, "preset": "karaoke"}
-        self._ids = itertools.count(1)
+        # Los turnos se numeran desde la hora: si el cerebro se reinicia, la pantalla no puede confundir un turno nuevo con
+        # uno de antes (el que ya sonó no arranca otra vez).
+        self.last_id = int(time.time())
         self.path: Path | None = None
 
     def load(self, path: Path, exists=lambda song_id: True) -> None:
@@ -78,21 +91,22 @@ class Room:
         self.path = path
         try:
             data = read_json(path)
+            self.last_id = max(self.last_id, int(data.get("last_id") or 0))
             if time.time() - data["saved"] > NIGHT_HOURS * 3600:
                 return
             self.started = float(data["started"])
             for q in data["queue"]:
                 if exists(int(q["song_id"])):
-                    self.add(q["song_id"], None, q.get("players"), q.get("mode", "solo"))
-        except (OSError, ValueError, KeyError, TypeError):
+                    self.add(q["song_id"], None, q.get("players"), q.get("mode", "solo"), q.get("from_list"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
 
     def save(self) -> None:
         if not self.path:
             return
         try:
-            write_json(self.path, {"saved": time.time(), "started": self.started, "queue": [
-                {"song_id": q["song_id"], "players": q["players"], "mode": q["mode"]} for q in self.queue]})
+            write_json(self.path, {"saved": time.time(), "started": self.started, "last_id": self.last_id, "queue": [
+                {k: q[k] for k in ("song_id", "players", "mode", "from_list")} for q in self.queue]})
         except OSError:
             log.warning("No se pudo guardar la cola")
 
@@ -109,16 +123,19 @@ class Room:
         return out[:MAX_PLAYERS]
 
     def item(self, song_id: int, players: Any = None, mode: str = "solo", player_id: Any = None,
-             setup: dict[str, Any] | None = None) -> dict[str, Any]:
+             setup: dict[str, Any] | None = None, from_list: dict[str, Any] | None = None) -> dict[str, Any]:
+        """from_list: si salió de una lista, qué lugar tenía y con qué tono, velocidad y nota iba."""
         pl = self._players(players, player_id)
         mode = mode if mode in MODES else "solo"
         if len(pl) < 2 and mode != "solo":
             mode = "solo"
-        return {"qid": next(self._ids), "song_id": int(song_id), "players": pl, "player_id": pl[0] if pl else None,
-                "mode": mode, "setup": setup or None, "added": time.time()}
+        self.last_id += 1
+        return {"qid": self.last_id, "song_id": int(song_id), "players": pl, "player_id": pl[0] if pl else None,
+                "mode": mode, "setup": setup or None, "from_list": from_list or None, "added": time.time()}
 
-    def add(self, song_id: int, player_id: int | None = None, players: Any = None, mode: str = "solo") -> dict[str, Any]:
-        it = self.item(song_id, players, mode, player_id)
+    def add(self, song_id: int, player_id: int | None = None, players: Any = None, mode: str = "solo",
+            from_list: dict[str, Any] | None = None) -> dict[str, Any]:
+        it = self.item(song_id, players, mode, player_id, from_list=from_list)
         self.queue.append(it)
         return it
 
@@ -139,6 +156,58 @@ class Room:
         return self.now
 
 
+class Outbox:
+    """Lo que hay que mandarle a un cliente, en orden, con su propia tarea que lo va entregando: un celular que se quedó
+    sin Wi-Fi atrasa solo lo suyo, nunca a la pantalla ni a los demás."""
+
+    def __init__(self, ws: WebSocket, patience: float):
+        self.ws, self.patience = ws, patience
+        self.items: collections.deque[tuple[Any, str | bytes]] = collections.deque()
+        self.wake = asyncio.Event()
+
+    def put(self, data: str | bytes, tag: Any = None) -> None:
+        """tag: lo que se manda siempre entero (la sala, un tema). Si había uno igual sin entregar ya es viejo: se saca."""
+        if isinstance(data, bytes):
+            if sum(isinstance(x, bytes) for _, x in self.items) >= MAX_VOICE:
+                self.items.remove(next(x for x in self.items if isinstance(x[1], bytes)))
+        elif tag is not None:
+            self.items = collections.deque(x for x in self.items if x[0] != tag)
+        self.items.append((tag, data))
+        self.wake.set()
+
+    async def run(self) -> None:
+        """Entrega hasta que el cliente no recibe más: ahí termina (o falla) y quien la llamó cierra la conexión."""
+        while len(self.items) <= MAX_PENDING:
+            if not self.items:
+                self.wake.clear()
+                await self.wake.wait()
+                continue
+            _, data = self.items.popleft()
+            send = self.ws.send_bytes if isinstance(data, bytes) else self.ws.send_text
+            await asyncio.wait_for(send(data), self.patience)
+
+
+def tag_of(msg: dict[str, Any]) -> Any:
+    """De estos mensajes solo sirve el último: traen todo su contenido, no un cambio."""
+    kind = msg.get("type")
+    if kind == "song":
+        return kind, msg["song"]["id"]
+    return kind if kind in ("room", "options", "proc", "settings", "lists") else None
+
+
+def explain(e: Exception) -> tuple[int, str]:
+    """Cualquier error, en palabras: código HTTP y texto para la pantalla."""
+    if _disk_full(e) or "disk is full" in str(e).lower():
+        return 507, "No queda lugar en el disco. Borrá temas o archivos que no uses y probá de nuevo."
+    if isinstance(e, PermissionError):
+        return 409, "Ese archivo está abierto en otro programa (o no hay permiso para guardar ahí): cerralo y probá de nuevo"
+    if OFFLINE.search(str(e)):
+        return 503, "Sin conexión a internet: fijate el Wi-Fi o el cable y probá de nuevo"
+    if isinstance(e, RuntimeError) or type(e).__module__.startswith("yt_dlp"):  # ya vienen explicados
+        return 500, _friendly(e) or "No se pudo"
+    return 500, "Algo falló en el karaoke. Probá de nuevo; si sigue igual, cerrá KaraokeH y volvé a abrirlo."
+
+
 def live_seconds(live: Path) -> float:
     """Duración de las pistas provisorias, si el tema se puede cantar a medio separar (0 = no hay)."""
     try:
@@ -153,7 +222,7 @@ def is_local(host: str | None) -> bool:
 
 def for_phones(msg: dict[str, Any]) -> dict[str, Any]:
     """Lo mismo sin las carpetas de esta PC: la ruta lleva el nombre del usuario y a un celular no le sirve."""
-    out = {k: v for k, v in msg.items() if k not in ("folder", "out_dir")}
+    out = {k: v for k, v in msg.items() if k not in ("folder", "out_dir", "data_dir")}
     if isinstance(out.get("prefs"), dict):
         out["prefs"] = {k: v for k, v in out["prefs"].items() if k != "out_dir"}
     return out
@@ -180,9 +249,10 @@ def same_site(headers: Any) -> bool:
 
 def _num(v: Any, lo: float, hi: float, default: float) -> float:
     try:
-        return max(lo, min(hi, float(v)))
-    except (TypeError, ValueError):
+        v = float(v)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return max(lo, min(hi, v)) if v == v else default  # NaN no es igual a sí mismo
 
 
 def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
@@ -192,8 +262,11 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
         if k == "key":
             out[k] = int(_num(v, -6, 6, 0))
         elif k == "tempo":
-            out[k] = round(_num(v, 0.5, 1.3, 1.0) / 0.05) * 0.05
-            out[k] = round(out[k], 2)
+            out[k] = round(_num(v, 0.5, 1.3, 1.0), 2)
+        elif k == "cents":  # afinación fina, para tocar con un instrumento que no está en 440
+            out[k] = round(_num(v, -50, 50, 0))
+        elif k == "state" and isinstance(v, str) and v in STATES:
+            out[k] = v
         elif k in ("start", "end"):
             out[k] = round(_num(v, 0, 3600, 0), 2)
         elif k == "guide":
@@ -221,11 +294,42 @@ def clean_song_options(opts: dict[str, Any]) -> dict[str, Any]:
             out[k] = {}
             for inst, o in list(v.items())[:8]:
                 if isinstance(inst, str) and isinstance(o, dict):
-                    one = clean_song_options({x: o[x] for x in ("key", "tempo", "start", "end", "capo") if x in o})
+                    one = clean_song_options({x: o[x] for x in ("key", "cents", "tempo", "start", "end", "capo") if x in o})
                     if isinstance(o.get("metronome"), bool):
                         one["metronome"] = o["metronome"]
                     out[k][inst[:12]] = one
     return out
+
+
+def clean_list_songs(songs: Any) -> list[dict[str, Any]]:
+    """Los temas de una lista, en orden. Tono y velocidad vacíos = los que tenga el tema."""
+    if not isinstance(songs, list) or not all(isinstance(x, dict) for x in songs):
+        raise HTTPException(400, "La lista de temas no se entiende")
+    if len(songs) > MAX_SONGS:
+        raise HTTPException(400, f"Una lista puede tener hasta {MAX_SONGS} temas (hay {len(songs)}): hacé dos")
+    out = []
+    for x in songs:
+        try:
+            sid = int(x.get("song_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "La lista de temas no se entiende") from None
+        key, tempo = x.get("key"), x.get("tempo")
+        out.append({"song_id": sid, "key": None if key is None else round(_num(key, -6, 6, 0)),
+                    "tempo": None if tempo is None else round(_num(tempo, 0.5, 1.3, 1.0), 2),
+                    "note": str(x.get("note") or "").strip()[:200]})
+    return out
+
+
+def clean_name(name: Any) -> str:
+    name = " ".join(str(name or "").split())[:60].strip()
+    if not name:
+        raise HTTPException(400, "Ponele un nombre a la lista")
+    return name
+
+
+def same_lyrics(a: Any, b: Any) -> bool:
+    """¿Es la misma letra con los mismos tiempos? (las partes del dueto no cuentan: la pantalla les pone las suyas)"""
+    return [(x["text"], x["start"], x["end"]) for x in clean_lines(a)] == [(x["text"], x["start"], x["end"]) for x in clean_lines(b)]
 
 
 def clean_lines(lines: Any) -> list[dict[str, Any]]:
@@ -259,20 +363,21 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     clients: dict[WebSocket, dict[str, Any]] = {}
     mics: dict[str, dict[str, Any]] = {}  # celulares que hacen de micrófono
     client_ids = itertools.count(1)
-    state: dict[str, Any] = {"loop": None, "tls": False}
+    boot = uuid.uuid4().hex[:8]  # si cambia, el cerebro se reinició: la pantalla sigue con lo que estaba sonando
+    state: dict[str, Any] = {"loop": None, "tls": False, "knob": None}
+    jobs: set[asyncio.Task] = set()
 
-    async def send(ws: WebSocket, data: str) -> None:
-        try:
-            await ws.send_text(data)
-        except Exception:  # noqa: BLE001
-            clients.pop(ws, None)
+    def tell(c: dict[str, Any], msg: dict[str, Any]) -> None:
+        c["out"].put(json.dumps(msg, ensure_ascii=False), tag_of(msg))
 
     async def broadcast(msg: dict[str, Any], role: str | None = None) -> None:
-        data = json.dumps(msg, ensure_ascii=False)
-        targets = [(ws, c["local"]) for ws, c in list(clients.items()) if role is None or c.get("role") == role]
+        """Lo deja en la cola de cada uno y no espera a nadie."""
+        targets = [c for c in clients.values() if role is None or c.get("role") == role]
         if targets:
-            away = json.dumps(for_phones(msg), ensure_ascii=False)
-            await asyncio.gather(*(send(ws, data if local else away) for ws, local in targets))
+            tag, data, away = tag_of(msg), json.dumps(msg, ensure_ascii=False), json.dumps(for_phones(msg), ensure_ascii=False)
+            for c in targets:
+                c["out"].put(data if c["local"] else away, tag)
+            await asyncio.sleep(0)  # que salga ya: al que está recibiendo bien le llega antes de seguir
 
     def notify(msg: dict[str, Any]) -> None:
         loop = state["loop"]
@@ -302,18 +407,21 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     app.state.db, app.state.pipeline, app.state.room, app.state.settings = db, pipeline, room, s
     app.state.flags = state
 
-    def expand(item: dict[str, Any] | None) -> dict[str, Any] | None:
-        if not item:
-            return None
-        song = db.get_song(item["song_id"])
-        players = [p for p in (db.get_player(pid) for pid in item.get("players") or []) if p]
-        return {**item, "song": song, "players_info": players, "player": players[0] if players else None}
-
     def room_state() -> dict[str, Any]:
+        # todo junto en dos consultas: la cola puede tener una lista de 200 temas
+        songs = db.get_songs({q["song_id"] for q in [*room.queue, *([room.now] if room.now else [])]})
+        people = {p["id"]: p for p in db.list_players()}
+
+        def expand(item: dict[str, Any]) -> dict[str, Any]:
+            players = [people[pid] for pid in item.get("players") or [] if pid in people]
+            return {**item, "song": songs.get(item["song_id"]), "players_info": players,
+                    "player": players[0] if players else None}
+
         return {
             "type": "room",
+            "boot": boot,
             "queue": [expand(q) for q in room.queue],
-            "now": expand(room.now),
+            "now": expand(room.now) if room.now else None,
             "options": room.options,
             "ranking": db.ranking(room.started),
             "recent": db.recent_scores(room.started, 10),
@@ -323,6 +431,9 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     async def push_room() -> None:
         room.save()
         await broadcast(room_state())
+
+    async def push_lists() -> None:
+        await broadcast({"type": "lists", "lists": db.lists()})
 
     def need_song(sid: int) -> dict[str, Any]:
         song = db.get_song(sid)
@@ -357,7 +468,12 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             if not local and not phone_allowed(request.method, request.url.path):
                 return JSONResponse({"detail": "Eso se hace desde la pantalla del karaoke"}, status_code=403)
         # Las páginas se revalidan siempre: después de actualizar la app nadie se queda con una versión vieja.
-        resp = await call_next(request)
+        try:
+            resp = await call_next(request)
+        except Exception as e:  # noqa: BLE001 - lo que ningún pedido supo explicar: que la pantalla no culpe al cerebro
+            log.exception("Falló %s %s", request.method, request.url.path)
+            code, text = explain(e)
+            return JSONResponse({"detail": text}, status_code=code)
         if request.url.path.startswith("/static/"):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
@@ -379,11 +495,13 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         return FileResponse(a)
 
     @app.get("/media/{sid}/{name:path}")
-    def media(sid: int, name: str) -> FileResponse:
+    def media(sid: int, name: str, request: Request) -> FileResponse:
         base = s.song_dir(sid).resolve()
         p = (base / name).resolve()
         if base not in p.parents or not p.is_file() or p.suffix.lower() not in MEDIA_EXT:
             raise HTTPException(404, "No encontrado")
+        if p.name == "meta.json" and not is_local(request.client.host if request.client else None):
+            raise HTTPException(404, "No encontrado")  # el de un archivo propio (hasta la 3.7) lleva la ruta de esta PC
         return FileResponse(p, headers={"Cache-Control": "no-cache"} if p.suffix == ".json" else None)
 
     # ---------- catálogo ----------
@@ -406,11 +524,12 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         return f"https://{lan_ip()}:{s.mic_port}/mic"
 
     @app.get("/api/info")
-    def info() -> dict[str, Any]:
+    def info(request: Request) -> dict[str, Any]:
         url = f"http://{lan_ip()}:{s.port}/m"
-        return {"version": __version__, "mobile_url": url, "mic_url": mic_url() if state["tls"] else "",
+        out = {"version": __version__, "mobile_url": url, "mic_url": mic_url() if state["tls"] else "",
                 "separation": s.separation, **hw, "processing": pipeline.current,
                 "pending": pipeline.q.qsize(), "models": pesos.loaded(), "data_dir": str(s.data_dir)}
+        return out if is_local(request.client.host if request.client else None) else for_phones(out)
 
     @app.post("/api/warm")
     def warm() -> dict[str, Any]:
@@ -523,16 +642,21 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         return song, created
 
     @app.post("/api/songs")
-    async def add_song(payload: dict = Body(...)) -> dict[str, Any]:
+    async def add_song(request: Request, payload: dict = Body(...)) -> dict[str, Any]:
         """{"input": link, lista o búsqueda} -> agrega el link; si es texto devuelve resultados de YouTube."""
         text = (payload.get("input") or "").strip()
         if not text:
             raise HTTPException(400, "Pegá un link de YouTube o escribí artista y tema")
         if youtube.is_playlist(text) and not youtube.youtube_id(text):
             try:
-                return {"playlist": await asyncio.to_thread(youtube.playlist, text)}
+                found = await asyncio.to_thread(youtube.playlist, text)
             except Exception as e:  # noqa: BLE001
-                raise HTTPException(400, f"No se pudo leer la lista: {str(e)[:200]}") from e
+                raise HTTPException(400, f"No se pudo leer la lista. {explain(e)[1]}") from e
+            if found.get("cut") and is_local(request.client.host if request.client else None):
+                n = len(found["items"])
+                await broadcast({"type": "notice", "text": f"Es una lista larga{f' ({found['total']} temas)' if found['total'] > n else ''}: "
+                                 f"se ven los primeros {n}"}, "tv")
+            return {"playlist": found}
         if youtube.not_a_video(text):
             raise HTTPException(400, "Ese link es de un canal. Abrí el video y pegá el link de ese video.")
         if not youtube.youtube_id(text):
@@ -547,9 +671,11 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     @app.post("/api/songs/batch")
     async def add_batch(payload: dict = Body(...)) -> dict[str, Any]:
         """Varias a la vez: links o "artista - tema" (uno por renglón); de cada búsqueda se toma el primero."""
-        items = [str(x).strip() for x in (payload.get("items") or []) if str(x).strip()][:100]
+        items = [str(x).strip() for x in (payload.get("items") or []) if str(x).strip()]
         if not items:
             raise HTTPException(400, "No hay nada para agregar")
+        items, left = items[:youtube.MAX_LIST], len(items) - youtube.MAX_LIST
+        more = f". Faltan {left}: agregalos en otra tanda (van hasta {youtube.MAX_LIST} por vez)" if left > 0 else ""
 
         async def run() -> None:
             ok = 0
@@ -567,10 +693,12 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
                 except Exception as e:  # noqa: BLE001
                     log.warning("No se pudo agregar %s: %s", text, e)
                     await broadcast({"type": "notice", "text": f"No se pudo agregar «{text}»"})
-            await broadcast({"type": "notice", "text": f"Listo: {ok} de {len(items)} temas agregados"})
+            await broadcast({"type": "notice", "text": f"Listo: {ok} de {len(items)} temas agregados{more}"})
 
-        asyncio.create_task(run())
-        return {"accepted": len(items)}
+        job = asyncio.create_task(run())
+        jobs.add(job)  # si nadie la nombra, Python la puede tirar a medio hacer
+        job.add_done_callback(jobs.discard)
+        return {"accepted": len(items), "left_out": max(0, left)}
 
     @app.post("/api/upload")
     async def upload(request: Request, name: str, title: str = "", artist: str = "", player_id: int | None = None,
@@ -614,7 +742,10 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     async def import_paths(payload: dict = Body(...)) -> dict[str, Any]:
         """Archivos de esta PC (la pantalla manda la ruta; solo se acepta desde acá, nunca desde un celular)."""
         added, errors = [], []
-        for raw in (payload.get("paths") or [])[:200]:
+        paths = payload.get("paths") or []
+        if (left := len(paths) - youtube.MAX_LIST) > 0:
+            errors.append(f"Son muchos archivos: van los primeros {youtube.MAX_LIST}. Faltan {left}: agregalos en otra tanda")
+        for raw in paths[:youtube.MAX_LIST]:
             src = Path(str(raw))
             ext = src.suffix.lower()
             if ext not in localfile.ALLOWED or not src.is_file():
@@ -641,15 +772,18 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     async def yt_search(q: str) -> list[dict]:
         return await asyncio.to_thread(youtube.search, q, 8)
 
-    @app.post("/api/songs/{sid}/retry")
-    async def retry(sid: int) -> dict[str, Any]:
-        need_song(sid)
+    async def again(sid: int, first: bool = False) -> dict[str, Any]:
         db.update_song(sid, status="queued", error="", stage="En cola")
         pipeline.forget_tries(sid)  # a mano: vuelve a tener sus 4 intentos
-        pipeline.enqueue(sid, first=True)  # el que se reintenta a mano pasa adelante
+        pipeline.enqueue(sid, first=first)
         song = db.get_song(sid)
         await broadcast({"type": "song", "song": song})
         return song
+
+    @app.post("/api/songs/{sid}/retry")
+    async def retry(sid: int) -> dict[str, Any]:
+        need_song(sid)
+        return await again(sid, first=True)  # el que se reintenta a mano pasa adelante
 
     # ---- pistas separadas para un DAW ----
     @app.post("/api/songs/{sid}/daw")
@@ -670,13 +804,14 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
     @app.post("/api/songs/{sid}/mix")
     async def export_mix(sid: int, payload: dict = Body(default={})) -> dict[str, Any]:
-        """La mezcla de las perillas, en un MP3."""
+        """La mezcla de las perillas, con su tono, afinación fina y velocidad, en un archivo."""
         need_song(sid)
         mix = payload.get("mix") if isinstance(payload.get("mix"), dict) else {}
         mix = {k: _num(mix.get(k, 1), 0, 1.5, 1) for k in ("guide", "backing", "drums", "bass", "other")}
         try:
             out = await asyncio.to_thread(pipeline.export_mix, sid, mix, int(_num(payload.get("key"), -6, 6, 0)),
-                                          _num(payload.get("tempo"), 0.5, 1.3, 1.0), str(prefs["mix_format"]))
+                                          _num(payload.get("tempo"), 0.5, 1.3, 1.0), str(prefs["mix_format"]),
+                                          cents=round(_num(payload.get("cents"), -50, 50, 0)))
         except RuntimeError as e:
             raise HTTPException(409, str(e)) from e
         return {"file": str(out)}
@@ -712,7 +847,11 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     @app.post("/api/proc")
     async def proc_control(payload: dict = Body(...)) -> dict[str, Any]:
         action = str(payload.get("action") or "")
-        if action not in ("pause", "resume", "now", "top", "up", "down", "pause_all", "resume_all"):
+        if action == "retry_all":  # los que quedaron con error (se cortó internet a la noche), todos de nuevo
+            for sid in sorted(x["id"] for x in db.list_songs() if x["status"] == "error"):
+                await again(sid)
+            return pipeline.state()
+        if action not in ("pause", "resume", "now", "top", "up", "down", "pause_all", "resume_all", "drop_jobs"):
             raise HTTPException(400, "Acción desconocida")
         sid = payload.get("song_id")
         try:
@@ -749,10 +888,13 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         await asyncio.to_thread(pipeline.stop, sid)  # si se está preparando, se corta primero
         if pipeline.working(sid):
             raise HTTPException(409, "Se está procesando; probá de nuevo en un momento")
+        before = db.lists()
         db.delete_song(sid)
         shutil.rmtree(s.song_dir(sid), ignore_errors=True)
         room.queue = [q for q in room.queue if q["song_id"] != sid]
         await broadcast({"type": "deleted", "song_id": sid})
+        if db.lists() != before:  # estaba en alguna lista: se fue también de ahí
+            await push_lists()
         await push_room()
         return {"ok": True}
 
@@ -765,14 +907,20 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
 
     @app.put("/api/songs/{sid}/lyrics")
     async def save_lyrics(sid: int, payload: dict = Body(...)) -> dict[str, Any]:
-        """Letra editada a mano (texto, tiempos y partes del dueto)."""
+        """Letra editada a mano (texto, tiempos y partes del dueto). was: los renglones como estaban al abrir el editor;
+        si mientras tanto llegó otra letra (la definitiva), no se la pisa con una hecha sobre la vieja."""
         need_song(sid)
         p = s.song_dir(sid) / "lyrics.json"
+        data = read_json(p) if p.exists() else {"source": "manual", "language": ""}
+        if data.get("partial"):
+            raise HTTPException(409, "La letra todavía se está afinando: probá en unos segundos")
         try:
-            lines = clean_lines(payload.get("lines"))
+            lines, was = clean_lines(payload.get("lines")), payload.get("was")
+            changed = was is not None and not same_lyrics(was, data.get("lines") or [])
         except (ValueError, AttributeError, TypeError) as e:
             raise HTTPException(400, "Letra inválida") from e
-        data = read_json(p) if p.exists() else {"source": "manual", "language": ""}
+        if changed:
+            raise HTTPException(409, "La letra cambió mientras la editabas: cerrá el editor y abrilo de nuevo")
         data["lines"] = lines
         data["edited"] = time.time()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -792,8 +940,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         pipeline.enqueue(sid, "lyrics", artist=payload.get("artist", song["artist"]),
                          track=payload.get("track", song["track"]), text=payload.get("text"),
                          transcribe_only=bool(payload.get("transcribe_only")))
-        db.update_song(sid, lyrics_offset=0)
-        return {"ok": True}
+        return {"ok": True}  # la corrección de tiempo de la letra vuelve a cero recién cuando llega la nueva
 
     @app.post("/api/songs/{sid}/backing")
     async def backing(sid: int) -> dict[str, Any]:
@@ -848,29 +995,6 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
         except Exception as e:  # noqa: BLE001
             raise HTTPException(503, "No se pudo buscar en internet") from e
 
-    @app.post("/api/songs/{sid}/variant")
-    async def variant(sid: int, payload: dict = Body(...)) -> dict[str, Any]:
-        """Pistas en otro tono y/o velocidad (se hacen una vez y quedan guardadas)."""
-        from .variants import make_variant, normalize
-
-        need_song(sid)
-        stems = s.song_dir(sid) / "stems"
-        if not has_stems(stems):
-            raise HTTPException(409, "El tono y la velocidad se cambian cuando termine de separarse (unos segundos)")
-        key, tempo = normalize(payload.get("key", 0), payload.get("tempo", 1.0))
-        loop = asyncio.get_running_loop()
-
-        def progress(p: float) -> None:
-            asyncio.run_coroutine_threadsafe(
-                broadcast({"type": "variant", "song_id": sid, "key": key, "tempo": tempo, "p": p}), loop)
-
-        try:
-            rel = await asyncio.to_thread(make_variant, stems, key, tempo, progress)
-        except RuntimeError as e:
-            raise HTTPException(409, str(e)) from e
-        folder = s.song_dir(sid) / rel
-        return {"dir": rel, "key": key, "tempo": tempo, "stems": sorted(p.stem for p in folder.glob("*.flac"))}
-
     @app.get("/api/songs/{sid}/pitch")
     def get_pitch(sid: int) -> dict[str, Any]:
         p = s.song_dir(sid) / "pitch.json"
@@ -899,6 +1023,64 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
     def played(sid: int) -> dict[str, Any]:
         db.mark_played(sid)
         return {"ok": True}
+
+    @app.post("/api/songs/{sid}/practice")
+    async def add_practice(sid: int, payload: dict = Body(...)) -> dict[str, Any]:
+        """Un rato de ensayo que se suma al día de hoy."""
+        need_song(sid)
+        secs = _num(payload.get("seconds"), 0, 14400, 0)
+        if secs > 0:
+            db.add_practice(sid, secs, str(payload.get("instrument") or "")[:12],
+                            round(_num(payload.get("tempo"), 0.5, 1.3, 1.0), 2))
+        song = db.get_song(sid)
+        await broadcast({"type": "song", "song": song})
+        return song
+
+    @app.get("/api/practice")
+    def practice(days: int = 30) -> dict[str, Any]:
+        return db.practice(max(1, min(3650, days)))
+
+    # ---------- listas de temas (un ensayo, un show, una fiesta) ----------
+    def need_list(lid: int) -> dict[str, Any]:
+        one = db.get_list(lid)
+        if not one:
+            raise HTTPException(404, "Esa lista ya no existe")
+        return one
+
+    @app.get("/api/lists")
+    def lists() -> list[dict[str, Any]]:
+        return db.lists()
+
+    @app.post("/api/lists")
+    async def add_list(payload: dict = Body(...)) -> dict[str, Any]:
+        one = db.add_list(clean_name(payload.get("name")), clean_list_songs(payload.get("songs") or []))
+        await push_lists()
+        return one
+
+    @app.patch("/api/lists/{lid}")
+    async def edit_list(lid: int, payload: dict = Body(...)) -> dict[str, Any]:
+        need_list(lid)
+        one = db.update_list(lid, clean_name(payload["name"]) if "name" in payload else None,
+                             clean_list_songs(payload["songs"]) if "songs" in payload else None)
+        await push_lists()
+        return one
+
+    @app.delete("/api/lists/{lid}")
+    async def delete_list(lid: int) -> dict[str, Any]:
+        need_list(lid)
+        db.delete_list(lid)
+        await push_lists()
+        return {"ok": True}
+
+    @app.post("/api/lists/{lid}/queue")
+    async def queue_list(lid: int, payload: dict = Body(default={})) -> dict[str, Any]:
+        """La lista (o desde un tema en adelante) a la cola de turnos, en orden."""
+        songs = need_list(lid)["songs"]
+        start = int(_num(payload.get("from"), 0, len(songs), 0))
+        for pos, x in enumerate(songs[start:], start):
+            room.add(x["song_id"], from_list={"id": lid, "pos": pos, "key": x["key"], "tempo": x["tempo"], "note": x["note"]})
+        await push_room()
+        return {"queued": len(songs) - start}
 
     @app.get("/api/songs/{sid}/scores")
     def song_scores(sid: int) -> list[dict]:
@@ -975,47 +1157,47 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             return
         await ws.accept()
         local = is_local(ws.client.host if ws.client else None)
-        clients[ws] = {"role": "phone", "cid": next(client_ids), "local": local}
-        await ws.send_text(json.dumps(room_state(), ensure_ascii=False))
+        out = Outbox(ws, PATIENCE_TV if local else PATIENCE)
+        clients[ws] = {"role": "phone", "cid": next(client_ids), "local": local, "out": out}
+        tell(clients[ws], room_state())
+        # termina cuando el cliente se va o cuando deja de recibir: en los dos casos hay que sacarlo de la sala
+        tasks = [asyncio.create_task(listen(ws)), asyncio.create_task(out.run())]
         try:
-            while True:
-                raw = await ws.receive()
-                if raw["type"] == "websocket.disconnect":
-                    break
-                if raw.get("bytes"):
-                    await voice(ws, raw["bytes"])
-                    continue
-                try:
-                    msg = json.loads(raw.get("text") or "")
-                    if isinstance(msg, dict):
-                        await handle(ws, msg)
-                except (HTTPException, KeyError, TypeError, ValueError) as e:
-                    # un mensaje mal armado no puede dejar a ese celular sin conexión
-                    log.warning("Mensaje inválido de la sala: %r", e)
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            c = clients.pop(ws, None) or {}
+            c = clients.pop(ws)
+            for x in tasks:
+                x.cancel()
+                x.add_done_callback(lambda f: f.cancelled() or f.exception())  # se fue: no hay nada que anotar
             if c.get("mic") and mics.pop(c["mic"], None):
                 await push_room()
 
-    async def voice(ws: WebSocket, pcm: bytes) -> None:
+    async def listen(ws: WebSocket) -> None:
+        while (raw := await ws.receive())["type"] != "websocket.disconnect":
+            if raw.get("bytes"):
+                voice(ws, raw["bytes"])
+                continue
+            try:
+                msg = json.loads(raw.get("text") or "")
+                if isinstance(msg, dict):
+                    await handle(ws, msg)
+            except Exception as e:  # noqa: BLE001 - un mensaje mal armado no puede dejar a ese celular sin conexión
+                log.warning("Mensaje inválido de la sala: %r", e)
+
+    def voice(ws: WebSocket, pcm: bytes) -> None:
         """Sonido de un celular-micrófono: uint32 frecuencia + muestras int16. Va tal cual a la pantalla, con el
         número de micrófono adelante."""
-        c = clients.get(ws, {})
-        if not c.get("mic") or not 8 < len(pcm) <= 16384:
+        mic = clients[ws].get("mic")
+        if not mic or not 8 < len(pcm) <= 16384:
             return
-        data = struct.pack("<I", int(c["mic"][1:])) + pcm
-        for tv, v in list(clients.items()):
-            if v.get("role") == "tv":
-                try:
-                    await tv.send_bytes(data)
-                except Exception:  # noqa: BLE001
-                    clients.pop(tv, None)
+        data = struct.pack("<I", int(mic[1:])) + pcm
+        for c in clients.values():
+            if c["role"] == "tv":
+                c["out"].put(data)
 
     async def handle(ws: WebSocket, msg: dict[str, Any]) -> None:
         kind = msg.get("type")
-        c = clients.get(ws, {})
+        c = clients[ws]
         if kind == "hello":
             role = msg.get("role")
             if role == "tv" and not c.get("local"):
@@ -1025,30 +1207,29 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             elif role == "mic":
                 p = db.get_player(int(msg.get("player_id") or 0))
                 if not p:
-                    await ws.send_text(json.dumps({"type": "error", "text": "Elegí tu nombre primero"}))
+                    tell(c, {"type": "error", "text": "Elegí tu nombre primero"})
                     return
                 # el número es el del jugador: si el celular se reconecta a mitad de un tema sigue siendo el mismo
                 # micrófono y la voz vuelve sola
                 mid = f"m{p['id']}"
                 if c.get("mic") not in (None, mid):
                     mics.pop(c["mic"], None)  # en este celular ahora canta otro
-                for w, v in list(clients.items()):
-                    if w is not ws and v.get("mic") == mid:  # abrió otro celular (o el anterior se colgó): queda el último
+                for v in clients.values():
+                    if v is not c and v.get("mic") == mid:  # abrió otro celular (o el anterior se colgó): queda el último
                         v.pop("mic")
-                        await send(w, json.dumps({"type": "error", "text": "Tu micrófono pasó a otro celular"}))
+                        tell(v, {"type": "error", "text": "Tu micrófono pasó a otro celular"})
                 c.update(role="mic", mic=mid)
                 mics[mid] = {"id": mid, "player_id": p["id"], "name": p["name"], "color": p["color"],
                              "avatar": p.get("avatar", "")}
-                await ws.send_text(json.dumps({"type": "mic_ok", "id": mid, "player": p}, ensure_ascii=False))
+                tell(c, {"type": "mic_ok", "id": mid, "player": p})
                 await push_room()
             return
         if kind in ("to_mic", "play_now", "new_night") and c.get("role") != "tv":
             return
         if kind == "to_mic":  # la tele le avisa algo a un celular-micrófono (le toca cantar, puntaje...)
-            data = json.dumps({**(msg.get("data") or {}), "type": "tv"}, ensure_ascii=False)
-            targets = [w for w, v in list(clients.items()) if v.get("mic") and
-                       (msg.get("id") in (None, v["mic"]))]
-            await asyncio.gather(*(send(w, data) for w in targets))
+            for v in clients.values():
+                if v.get("mic") and msg.get("id") in (None, v["mic"]):
+                    tell(v, {**(msg.get("data") or {}), "type": "tv"})
             return
         if kind == "enqueue":
             need_song(int(msg["song_id"]))
@@ -1064,7 +1245,7 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             text = ("Queda primera: arranca cuando termine el tema que suena" if room.now else
                     "Se está preparando: arranca apenas esté lista" if song["status"] != "ready" else
                     "Va primera: arranca en la tele en unos segundos")
-            await ws.send_text(json.dumps({"type": "notice", "text": text}, ensure_ascii=False))
+            tell(c, {"type": "notice", "text": text})
         elif kind == "clear":
             room.queue = []
         elif kind == "dequeue":
@@ -1083,7 +1264,12 @@ def create_app(settings: Settings | None = None, start_worker: bool = True) -> F
             for k, v in (msg.get("options") or {}).items():
                 if k in room.options:
                     room.options[k] = str(v)[:20] if k == "preset" else _num(v, 0, 1.5, room.options[k])
-            await broadcast(room_state())  # sin escribir en el disco: al mover una perilla llegan decenas por segundo
+            # Al mover una perilla llegan decenas por segundo: va solo la mezcla, y la sala entera una vez, al quedarse
+            # quieta (sin escribir en el disco).
+            await broadcast({"type": "options", "options": room.options})
+            if state["knob"]:
+                state["knob"].cancel()
+            state["knob"] = asyncio.get_running_loop().call_later(0.4, lambda: notify(room_state()))
             return
         elif kind == "control":  # pausa, saltar, adelantar: lo ejecuta la tele
             await broadcast({"type": "control", "action": msg.get("action"), "value": msg.get("value")})

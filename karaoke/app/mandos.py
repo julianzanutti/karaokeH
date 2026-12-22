@@ -2,6 +2,8 @@
 
 Corre en su propio hilo. Todos los mandos conectados manejan la pantalla a la vez. Avisa con acciones ("up", "ok",
 "lb"...), repite las flechas si se dejan apretadas y sabe qué dibujo tiene cada botón según el mando que se usó último.
+En Linux andan sin configurar nada (/dev/input ya es de quien inició sesión). La luz y la vibración fina de los de
+PlayStation van por hidraw, que pide las reglas de udev del paquete steam-devices: sin eso, SDL los usa como mando común.
 """
 from __future__ import annotations
 

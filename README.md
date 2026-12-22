@@ -10,10 +10,12 @@ forma en pantalla, metrónomo enganchado al tema y la letra palabra por palabra.
 [![Descargas](https://img.shields.io/github/downloads/julianzanutti/karaokeH/total?label=descargas&color=5b3dff)](../../releases)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)](../../releases/latest/download/KaraokeH-Instalador.exe)
 [![Mac](https://img.shields.io/badge/Mac-M1%2B%20(en%20prueba)-999)](../../releases/latest/download/KaraokeH-Mac.dmg)
+[![Linux](https://img.shields.io/badge/Linux-x64%20(en%20prueba)-999)](../../releases/latest/download/KaraokeH-Linux.tar.gz)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
 **[⬇️ Bajar para Windows](../../releases/latest/download/KaraokeH-Instalador.exe)** ·
 **[Mac (en prueba)](../../releases/latest/download/KaraokeH-Mac.dmg)** ·
+**[Linux (en prueba)](../../releases/latest/download/KaraokeH-Linux.tar.gz)** ·
 [Qué hay de nuevo](../../releases) · [In English](#in-english)
 
 <img src="docs/ensayo.jpg" alt="KaraokeH en modo Ensayo: elegir instrumento, acordes del tema, qué se escucha, tono y cejilla" width="900">
@@ -26,8 +28,8 @@ mando, teclado, mouse o desde el celular.
 
 | | |
 |---|---|
-| <img src="docs/temas.jpg" alt="Los temas, con el tono, el tempo y si tienen cifrado"> | <img src="docs/inicio.jpg" alt="Elegir entre Karaoke y Ensayo"> |
-| **Tus temas** con tono, tempo y cifrado a la vista. | **Dos modos**: Ensayo para la banda, Karaoke para la juntada. |
+| <img src="docs/tocando.jpg" alt="Ensayando el bajo: acordes, tablatura, letra y el mapa del tema"> | <img src="docs/inicio.jpg" alt="Elegir entre Karaoke y Ensayo"> |
+| **Tocando**: el acorde que va, la tablatura y el mapa del tema. | **Dos modos**: Ensayo para la banda, Karaoke para la juntada. |
 
 ## Qué hace
 
@@ -35,7 +37,8 @@ mando, teclado, mouse o desde el celular.
 - **Para guitarra, piano, bajo y batería**: los acordes en pantalla sincronizados con el tema (con su forma en la
   guitarra, el teclado o el bajo), el cifrado completo que avanza solo, metrónomo enganchado al pulso del tema, repetir
   una parte, bajar la velocidad hasta 50 % sin cambiar el tono, y sacar del tema el instrumento que tocás vos.
-
+- **Tono y velocidad al instante**: se cambian con el tema sonando, sin esperas ni cortes. También desde el celular.
+- **Te graba y te escuchás**: al terminar oís cómo salió, con tu voz y la música por separado, y lo guardás si te gustó.
 - **Dos modos al abrir**: *Karaoke* (simple: temas por género, cantar y puntaje) y *Ensayo* (todo lo de músicos).
   Se cambia cuando quieras con el botón de arriba a la izquierda.
 - **Desde el celular** (escaneando el QR): buscás un tema, tocás ▶ y suena en la tele. Si alguien se anota en la cola
@@ -70,6 +73,12 @@ acorde viene y cuántos tiempos faltan para el cambio. Al preparar un tema se el
   Desde las opciones del tema se puede elegir otra versión o pegar el enlace de un cifrado.
 - **Qué se escucha**: voz, batería, bajo, guitarras y teclados, y coros, cada uno con su volumen. Al elegir el
   instrumento se baja solo el tuyo. También hay mezclas listas: *Solo batería*, *Batería y bajo*, *Sin bajo*…
+- **El mapa del tema** abajo de la pantalla: sus partes de un vistazo. Tocás una y va ahí; arrastrás y repite ese pedazo.
+- **Lo que toca cada uno**: el bajo en tablatura y la batería golpe por golpe, sacados del audio y corriendo con el tema.
+- **Afinador** con el micrófono (también a la afinación del disco, si no está en 440) y **escala para improvisar**: las
+  notas que van con el tema, en el mástil o en el teclado.
+- **Listas de ensayo**: el repertorio del show en orden, cada tema con su tono y su velocidad, y se toca de corrido. Cada
+  tema muestra cuánto lo ensayaste y cómo va (aprendiendo, casi, lista).
 - **Tono y cejilla**: al cambiar el tono los acordes se transportan; con cejilla se muestran las formas que se tocan.
 - **Batería**: los pulsos del compás bien grandes, el número de compás, las partes del tema y el tempo.
 - **Cada músico ensaya distinto**: la batería arranca con metrónomo y sin la batería original; el bajo, sin el bajo y
@@ -91,7 +100,7 @@ acorde viene y cuántos tiempos faltan para el cambio. Al preparar un tema se el
 
 ## In English
 
-**KaraokeH** is a free karaoke app and cover-rehearsal tool for Windows (Mac in beta) that runs AI **locally on your
+**KaraokeH** is a free karaoke app and cover-rehearsal tool for Windows (Mac and Linux in beta) that runs AI **locally on your
 PC**. Pick any song from YouTube (or your own files) and in about 20 seconds you are singing it:
 
 - **AI vocal remover and stem separation** (RoFormer + HTDemucs on your GPU): remove the vocals, or keep only drums,
@@ -99,7 +108,8 @@ PC**. Pick any song from YouTube (or your own files) and in about 20 seconds you
 - **Word-by-word synced lyrics**, aligned automatically with wav2vec2 forced alignment.
 - **Rehearsal mode for musicians** (the main use): mute your own instrument and play along with the original band.
 - **Chords on screen** synced to the song (guitar, piano and bass shapes), capo, transpose, metronome locked to the
-  beat, A-B loop with count-in, slow down to 50 % without changing pitch.
+  beat, A-B loop with count-in, live key and tempo change (50–130 %),
+  bass tab and drum hits, tuner, scales, set lists, and a recording of your take.
 - **Export stems to your DAW** (Ableton Live, FL Studio, Logic, Reaper, Cubase): 24-bit WAV aligned to the grid, plus
   optional MIDI.
 - **Party mode**: Solo, Duet, Battle and Pass-the-mic for up to 4 singers, pitch scoring, golden notes, rankings.
@@ -133,6 +143,18 @@ Aplicaciones. Mac con chip de Apple (M1 o más nuevo) y macOS 12 o posterior; la
   `~/Library/Application Support/KaraokeH`.
 - Para actualizar, la app abre el disco de la versión nueva: se arrastra otra vez a Aplicaciones.
 
+### Linux (en prueba)
+
+**[Bajar KaraokeH-Linux.tar.gz](../../releases/latest/download/KaraokeH-Linux.tar.gz)**, descomprimirlo, abrir una
+terminal en la carpeta `KaraokeH` y escribir `bash instalar.sh`. No pide contraseña. Después aparece en el menú de
+aplicaciones. Todavía no la usó nadie en una PC de verdad: si algo no anda, [contalo](../../issues/new).
+
+- Ubuntu 22.04, Mint 21, Debian 12, Fedora 36 o más nuevos, o Arch; PC de 64 bits.
+- Placa NVIDIA (GTX 900 o más nueva) con su driver ya instalado. Sin eso, o con AMD o Intel, anda con el procesador y
+  preparar cada tema tarda mucho más.
+- La primera vez baja entre 2 y 6 GB. Si falta un paquete, el instalador muestra el comando para sumarlo.
+- Se actualiza desde la app. Los temas quedan en `~/.local/share/KaraokeH`. Para sacarla: `karaokeh --desinstalar`.
+
 ### Desde el código
 
 `Instalar.bat` arma el entorno (hace falta [Node.js](https://nodejs.org) para YouTube), `motor\compilar.bat` compila el motor
@@ -162,7 +184,7 @@ y `KaraokeH.exe` abre la app. `Publicar.bat` controla que no se suba nada privad
 
 ```
 KaraokeH.exe ─► pantalla (karaoke/app, Qt Quick por placa de video)
-   │               ├─ motor de sonido en C++ (motor/motor.cpp, WASAPI): pistas, micrófonos, efectos, nota de cada voz
+   │               ├─ motor de sonido en C++ (motor/motor.cpp): pistas, tono y velocidad en vivo, metrónomo, micrófonos
    │               ├─ mandos (SDL) · reglas del juego
    └─ prende ──► cerebro (karaoke/, otro proceso): IA + servidor para los celulares (web/)
 ```
@@ -175,6 +197,7 @@ KaraokeH.exe ─► pantalla (karaoke/app, Qt Quick por placa de video)
 | `karaoke/ctc.py`, `align.py`, `lyrics.py` | Letra: buscarla, comprobar que sea la del tema, sincronizarla |
 | `karaoke/acordes.py`, `teoria.py` | Acordes: cifrado de internet + pulso y armonía del audio; transportar y dibujar |
 | `karaoke/app/musico.py` | Ensayar: qué acorde va, metrónomo, repetir de A a B |
+| `karaoke/toques.py`, `karaoke/app/tomas.py` | Las notas del bajo y los golpes de la batería; las grabaciones |
 | `karaoke/app/nucleo.py`, `escenario.py`, `juego.py` | Estado de la app, el escenario, las reglas |
 | `karaoke/app/qml/` | Las pantallas |
 | `karaoke/preparar.py`, `actualizar.py` | Primera vez en cada PC, y versiones nuevas |
@@ -198,6 +221,7 @@ prueban de verdad un músico que ensaya covers y una familia que la usa en cada 
 
 ## Legal
 
-Código MIT. HTDemucs (Meta) y las redes RoFormer, MIT; Qt, LGPL; SDL, zlib; miniaudio, dominio público. La app no trae
+Código MIT. HTDemucs (Meta) y las redes RoFormer, MIT; Qt, LGPL; SDL, zlib; miniaudio, dominio público;
+letras Roboto y Material Icons, Apache 2.0; DejaVu, licencia libre. La app no trae
 música, videos ni letras: los baja cada usuario para uso personal, respetando los términos de YouTube y los derechos de
 autor. Los cifrados se leen de las páginas públicas para uso personal y no se redistribuyen.

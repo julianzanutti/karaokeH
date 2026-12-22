@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import statistics
 import threading
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from .lyrics import distribute, fill_line_ends, norm, split_words
 
 _model = None
 _model_name = ""
+_on_gpu = False  # dónde quedó cargado de verdad
+_fell_back = False  # está en el procesador solo porque la placa estaba ocupada
 _model_lock = threading.Lock()
 
 
@@ -31,17 +34,85 @@ def whisper_loaded() -> bool:
     return _model is not None
 
 
+def whisper_on_gpu() -> bool:
+    return _model is not None and _on_gpu
+
+
 # ---------- Whisper ----------
-def load_whisper(name: str, device: str = "auto"):
-    global _model, _model_name
+def whisper_here(name: str) -> bool:
+    """¿Ya está bajado (y no a medias)?"""
+    from faster_whisper import utils
+
+    try:
+        return (Path(utils.download_model(name, local_files_only=True)) / "model.bin").exists()
+    except Exception:  # noqa: BLE001 - no hay ni rastro
+        return False
+
+
+def fetch_whisper(name: str, say: Callable[[float, str], None]) -> None:
+    """La primera vez baja el modelo (hasta 3 GB) avisando cuánto va. `say` puede cortar la bajada: después sigue desde
+    donde quedó."""
+    if whisper_here(name):
+        return
+    import shutil
+
+    from faster_whisper import utils
+    from huggingface_hub import HfApi, constants, hf_hub_download
+
+    constants.HF_HUB_DISABLE_XET = True  # la bajada por pedazos (Xet) va en otro hilo: no se puede cortar desde acá
+    repo = utils._MODELS.get(name, name)  # noqa: SLF001
+    want = ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.")
+    files = {f.rfilename: f.size or 0 for f in HfApi().model_info(repo, files_metadata=True).siblings
+             if f.rfilename.startswith(want)}
+    total = max(1, sum(files.values()))
+    home = Path(constants.HF_HUB_CACHE)
+    home.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(home).free < total * 1.2:
+        raise OSError(28, "No space left on device")  # con el mensaje de siempre: "no queda lugar en el disco"
+    done = 0
+
+    class Bar:
+        """Lo que usa huggingface_hub de tqdm: le va diciendo cuántos bytes bajaron."""
+
+        def __init__(self, *_a: Any, initial: float = 0, **_k: Any):
+            self.n = initial
+
+        def update(self, n: float = 1) -> None:
+            self.n += n
+            p = min(1.0, (done + self.n) / total)
+            say(p, f"Bajando el modelo que escucha la letra ({total / 1e9:.1f} GB, solo la primera vez): {p:.0%}")
+
+        def __enter__(self) -> "Bar":
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            pass
+
+        def __getattr__(self, _n: str) -> Any:  # set_description, refresh, close...
+            return lambda *a, **k: None
+
+    for n, size in sorted(files.items(), key=lambda x: x[1]):
+        hf_hub_download(repo, n, tqdm_class=Bar)
+        done += size
+
+
+def load_whisper(name: str, device: str = "auto", say: Callable[[float, str], None] | None = None):
+    global _model, _model_name, _on_gpu, _fell_back
     want = (name, device == "cpu")
-    if device != "cpu" and not whisper_loaded():
+    if say and not (whisper_loaded() and _model_name == want):
+        fetch_whisper(name, say)
+    fell = False
+    if device != "cpu" and (not whisper_loaded() or _fell_back):
         from .gpu import NoRoom, gpu
 
-        try:
-            gpu.ensure("whisper", wait=20)
-        except NoRoom:
-            device = "cpu"  # la placa no tiene lugar sin tocar el margen: con el procesador (más lento, pero no frena)
+        if whisper_loaded():
+            if gpu.ensure("whisper", wait=0):  # la placa ya se desocupó: vuelve, que ahí tarda diez veces menos
+                unload_whisper()
+        else:
+            try:
+                gpu.ensure("whisper", wait=20)
+            except NoRoom:
+                device, fell = "cpu", True  # no hay lugar sin tocar el margen: con el procesador (más lento, pero no frena)
     with _model_lock:
         if _model is not None and _model_name != want:
             _model = None  # cambió en Ajustes: se carga el nuevo
@@ -52,15 +123,17 @@ def load_whisper(name: str, device: str = "auto"):
             prepare_cuda_dlls()
             from faster_whisper import WhisperModel
 
-            use_cuda = device == "cuda" or (device == "auto" and cuda_available())
+            _on_gpu = device == "cuda" or (device == "auto" and cuda_available())
             try:
                 # int8_float16: la mitad de memoria que float16 (~1,6 GB) y casi la misma letra
-                _model = WhisperModel(name, device="cuda" if use_cuda else "cpu",
-                                      compute_type="int8_float16" if use_cuda else "int8")
-            except Exception:
-                if not use_cuda:
+                _model = WhisperModel(name, device="cuda" if _on_gpu else "cpu",
+                                      compute_type="int8_float16" if _on_gpu else "int8")
+            except Exception as e:
+                if not _on_gpu:
                     raise
+                _on_gpu, fell = False, "memory" in str(e).lower()
                 _model = WhisperModel(name, device="cpu", compute_type="int8")
+            _fell_back = fell
         return _model
 
 
@@ -79,9 +152,11 @@ def _language(model: Any, audio: Any) -> str | None:
 
 
 def transcribe(audio: Any, model_name: str, language: str | None = None, prompt: str | None = None,
-               device: str = "auto") -> tuple[list[dict[str, Any]], str]:
+               device: str = "auto", say: Callable[[float, str], None] | None = None) -> tuple[list[dict[str, Any]], str]:
     """audio: voz mono a 16 kHz. Devuelve (palabras [{w,start,end,p}], idioma)."""
-    model = load_whisper(model_name, device)
+    model = load_whisper(model_name, device, say)
+    say = say or (lambda p, m: None)
+    say(0.0, "La IA está escuchando la letra")
     if language is None:
         language = _language(model, audio)
     segments, info = model.transcribe(
@@ -90,7 +165,8 @@ def transcribe(audio: Any, model_name: str, language: str | None = None, prompt:
         condition_on_previous_text=False, initial_prompt=prompt[:600] if prompt else None, beam_size=5,
     )
     words = []
-    for seg in segments:
+    for seg in segments:  # se transcribe a medida que se piden
+        say(min(1.0, seg.end * 16000 / max(1, len(audio))), "La IA está escuchando la letra")
         for w in seg.words or []:
             txt = w.word.strip()
             if txt:
@@ -346,16 +422,20 @@ def lines_from_ctc(texts: list[str], ctc_words: list[list[dict[str, Any]]], song
     return out
 
 
+def heard(words: list[list[dict[str, Any]]], avail: float) -> int:
+    """Cuántas líneas, desde el principio, ya se oyeron enteras."""
+    for n, ws in enumerate(words):
+        timed = [w for w in ws if "start" in w]
+        if not timed or timed[-1]["end"] > avail - 1.5:
+            return n
+    return len(words)
+
+
 def lines_partial(lines: list[dict[str, Any]], words: list[list[dict[str, Any]]], synced: bool, avail: float,
                   song_end: float) -> list[dict[str, Any]] | None:
     """Letra para empezar a cantar con el tema a medio separar: las líneas que ya se oyeron van con tiempos exactos;
     las que faltan, con los de internet corridos lo mismo que las primeras. None = no alcanza para empezar."""
-    n = 0
-    for ws in words:
-        timed = [w for w in ws if "start" in w]
-        if not timed or timed[-1]["end"] > avail - 1.5:
-            break
-        n += 1
+    n = heard(words, avail)
     sure = [w["conf"] for ws in words[:n] for w in ws if "conf" in w]
     if len(sure) >= 8 and statistics.median(sure) < -2.0:
         return None  # lo que se oye no es esta letra: mejor esperar a revisarla entera

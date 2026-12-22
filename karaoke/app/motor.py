@@ -16,19 +16,26 @@ STEM_KNOB = {"vocals": GUIDE, "lead": GUIDE, "backing": BACKING, "drums": DRUMS,
              "instrumental": OTHER}
 TUNE = {"off": 0, "soft": 1, "hard": 2}
 BANDS = 24
+# metrónomo: (agudo del 1, los demás, cuánto dura, forma de onda, volumen)
+CLICKS = {"click": (1760.0, 1175.0, 0.045, 0, 0.22), "madera": (1318.0, 880.0, 0.028, 1, 0.3),
+          "campana": (2637.0, 1976.0, 0.16, 0, 0.16)}
 
 
 def _lib() -> C.CDLL:
     name = {"win32": "kmotor.dll", "darwin": "libkmotor.dylib"}.get(sys.platform, "libkmotor.so")
     lib = C.CDLL(str(Path(__file__).parent / "bin" / name))
     f, d, i, s = C.c_float, C.c_double, C.c_int, C.c_char_p
-    pi, pf, ps = C.POINTER(i), C.POINTER(f), C.POINTER(s)
+    pi, pf, ps, pd = C.POINTER(i), C.POINTER(f), C.POINTER(s), C.POINTER(d)
     for fn, res, args in (
         ("init", i, []), ("shutdown", None, []), ("devices", i, [i, s, i]), ("output", i, [s]), ("lost", i, []),
         ("latency", d, []), ("rate", i, []), ("load", None, [i, pi, ps]), ("follow", None, [i, pi, ps, d]),
         ("load_state", i, [pf]), ("cancel_load", None, []), ("use", i, [i]), ("unload", None, []),
         ("duration", d, []), ("available", d, []), ("play", None, []), ("pause", None, []), ("state", i, []),
-        ("seek", None, [d]), ("position", d, []), ("delay", None, [f]), ("knob", None, [i, f]), ("master", None, [f]),
+        ("seek", None, [d, d]), ("warp", None, [d, d]),
+        ("loop", None, [d, d, d, i]), ("loop_roll", None, [d]), ("lap_tempo", None, [d]), ("laps", i, []),
+        ("tempo", d, []), ("rolling", i, []), ("beats", None, [i, pd, C.c_char_p]), ("metro", None, [i, i, f]),
+        ("metro_sound", None, [f, f, f, i, f]), ("rec_start", i, [s]), ("rec_stop", d, []), ("rec_seconds", d, []),
+        ("tuner", d, [i, pf]), ("position", d, []), ("delay", None, [f]), ("knob", None, [i, f]), ("master", None, [f]),
         ("energy", f, []), ("bands", None, [pf]), ("mic_open", i, [s, i]), ("phone_open", i, []),
         ("phone_push", None, [i, s, i, i]), ("voice_close", None, [i]), ("mic_channels", i, [i]),
         ("voice_gain", None, [i, f]), ("voice_read", i, [i, pf, pf]), ("voice_latency", d, [i]),
@@ -47,8 +54,6 @@ class Motor:
     def __init__(self) -> None:
         self.k = _lib()
         self.ok = self.k.ke_init() == 0
-        self.rate = 1.0  # velocidad de la variante cargada: 1 s de sonido = rate s del tema original
-        self._pending_rate = 1.0
         self.has_backing = self._pending_backing = False
         self._last: dict[str, float] = {}
         self.sfx_on = True
@@ -70,15 +75,13 @@ class Motor:
         band = ["drums", "bass", "other"] if "drums" in stems else ["instrumental"]
         return (["lead", "backing"] if "lead" in stems and "backing" in stems else ["vocals"]) + band
 
-    def load(self, folder: Path, names: Sequence[str], rate: float = 1.0) -> None:
-        self._start(self.k.ke_load, [folder / f"{n}.flac" for n in names], names)
-        self._pending_rate = rate
+    def load(self, folder: Path, names: Sequence[str], ext: str = "flac") -> None:
+        self._start(self.k.ke_load, [folder / f"{n}.{ext}" for n in names], names)
 
     def follow(self, folder: Path, seconds: float) -> None:
         """Pistas que todavía se están separando (PCM que va creciendo)."""
         names = ["vocals", "instrumental"]
         self._start(self.k.ke_follow, [folder / f"{n}.pcm" for n in names], names, seconds)
-        self._pending_rate = 1.0
 
     def _start(self, fn: Any, paths: list[Path], names: Sequence[str], *more: Any) -> None:
         n = len(paths)
@@ -92,7 +95,7 @@ class Motor:
     def use(self, keep: bool = False) -> bool:
         if self.k.ke_use(int(keep)) != 0:
             return False
-        self.rate, self.has_backing = self._pending_rate, self._pending_backing
+        self.has_backing = self._pending_backing
         return True
 
     def unload(self) -> None:
@@ -101,15 +104,24 @@ class Motor:
 
     @property
     def duration(self) -> float:
-        return self.k.ke_duration() * self.rate
+        return self.k.ke_duration()
 
     @property
     def available(self) -> float:
-        return self.k.ke_available() * self.rate
+        return self.k.ke_available()
 
     @property
     def position(self) -> float:
-        return self.k.ke_position() * self.rate
+        return self.k.ke_position()
+
+    @property
+    def tempo(self) -> float:
+        return self.k.ke_tempo()
+
+    @property
+    def rolling(self) -> bool:
+        """En la cuenta previa: suenan los golpes y todavía no la música."""
+        return bool(self.k.ke_rolling())
 
     @property
     def playing(self) -> bool:
@@ -129,8 +141,32 @@ class Motor:
     def pause(self) -> None:
         self.k.ke_pause()
 
-    def seek(self, t: float) -> None:
-        self.k.ke_seek(t / self.rate)
+    def seek(self, t: float, roll: float = 0.0) -> None:
+        self.k.ke_seek(max(0.0, t), roll)
+
+    def warp(self, key: float = 0.0, tempo: float = 1.0) -> None:
+        """Tono (semitonos, con decimales) y velocidad, al instante."""
+        self.k.ke_warp(key, tempo)
+
+    def beats(self, grid: Sequence[float], down: int = 0, meter: int = 4) -> None:
+        """Los pulsos del tema (musico.grid) para el metrónomo y las cuentas; en el medio de cada dos, la corchea."""
+        t, kind = [], bytearray()
+        for i, b in enumerate(grid):
+            t += [b, b + (grid[i + 1] - b if i + 1 < len(grid) else b - grid[i - 1]) / 2]
+            kind += bytes((1 if (i - down) % meter == 0 else 0, 2))
+        self.k.ke_beats(len(t), (C.c_double * len(t))(*t) if t else None, bytes(kind) or None)
+
+    def metro(self, on: bool, eighths: bool = False, volume: float = 0.7, sound: str = "click") -> None:
+        self.k.ke_metro_sound(*CLICKS.get(sound, CLICKS["click"]))
+        self.k.ke_metro(int(on), int(eighths), volume)
+
+    def loop(self, a: float = 0.0, b: float = 0.0, roll: float = 0.0, ask: bool = False) -> None:
+        """Repetir de a hasta b, con `roll` segundos de cuenta antes de cada vuelta. Sin nada: no repetir."""
+        self.k.ke_loop(a, b, roll, int(ask))
+
+    @property
+    def laps(self) -> int:
+        return self.k.ke_laps()
 
     def mix(self, o: dict[str, Any]) -> None:
         for name, k in KNOBS.items():
@@ -142,6 +178,11 @@ class Motor:
         return list(self._bands)
 
     # ---- voces ----
+    def tuner(self, voice: int) -> tuple[float, float]:
+        """(nota MIDI con decimales o -1, volumen) de una voz abierta."""
+        level = C.c_float()
+        return float(self.k.ke_tuner(voice, C.byref(level))), level.value
+
     def read(self, voice: int) -> tuple[float | None, float]:
         m, lv = C.c_float(), C.c_float()
         self.k.ke_voice_read(voice, C.byref(m), C.byref(lv))

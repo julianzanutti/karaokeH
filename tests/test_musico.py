@@ -1,5 +1,6 @@
 """Modo músico: teoría de acordes, cifrados, pulso y práctica (sin internet ni placa de video)."""
 import numpy as np
+import pytest
 
 from karaoke import acordes as A
 from karaoke import teoria as K
@@ -85,12 +86,31 @@ def test_practice_loop_and_clicks():
     assert p.mark(10.0) == "a" and not p.looping
     assert p.mark(14.0) == "b" and p.looping and (p.a, p.b) == (10.0, 14.0)
     assert p.mark(15.0) == "off" and not p.looping
-    p.metro = True
-    p.reset(0.0)
-    beats = [0.0, 0.5, 1.0, 1.5, 2.0]
-    assert p.clicks(beats, 0, 0.0) == [(0.0, True)]
-    assert p.clicks(beats, 0, 0.45) == [(0.5, False)]
-    assert p.clicks(beats, 0, 0.46) == []  # ya programado: no se repite
+    p.set_loop(10.0, 14.0)
+    p.train = {"to": 0.8, "step": 0.05, "every": 2, "laps": 0}
+    assert p.upcoming(0.7) is None  # falta una vuelta más a esta velocidad
+    p.train["laps"] = 1
+    assert p.upcoming(0.7) == 0.75 and p.upcoming(0.8) is None
+
+
+def test_count_follows_the_beat_of_the_song():
+    ch = M.Chords({"bpm": 120, "beats": [0.3 + 0.5 * i for i in range(16)], "downbeat": 0,
+                   "chords": [{"t": 0.3, "e": 8, "n": "Am"}]}, parts=[(2.1, "Estrofa 1"), (6.4, "Estribillo")])
+    assert ch.grid[0] == pytest.approx(0.3 - 8) and len(ch.grid) == 32
+    assert ch.roll(4.3) == pytest.approx(2.0) and ch.roll(4.3, 2) == pytest.approx(4.0)
+    assert ch.roll(0.0) == pytest.approx(2.0)  # arrancando antes del primer pulso, la misma cantidad de golpes
+    assert [ch.beats_left(x, 4.3) for x in (2.31, 2.85, 3.4, 3.9)] == [4, 3, 2, 1]
+    assert ch.part_starts() == pytest.approx([2.3, 6.3])  # las partes empiezan en el 1 del compás
+    assert ch.section_span(3.0, 8.0) == pytest.approx((2.3, 6.3))
+
+
+def test_bass_tab_and_scale():
+    tab = M.bass_tab([[0, 1, 28], [1, 2, 33], [2, 3, 35], [3, 4, 24]], 0)
+    assert tab[0][2:] == [0, 0] and tab[1][2:] == [1, 0] and tab[2][2:] == [1, 2] and tab[3][3] <= 14
+    assert M.bass_tab([[0, 1, 28]], 2)[0][2:] == [0, 2]
+    s = K.scale("Am", 2, False, True)
+    assert s["name"] == "Pentatónica menor de Si" and sorted(s["penta"]) == [2, 4, 6, 9, 11]
+    assert K.scale("") == {}
 
 
 def test_chords_view_transposed_with_capo():

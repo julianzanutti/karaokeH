@@ -37,6 +37,7 @@ PPQ = 480
 STEM_NAMES = {"lead": "Voz principal", "vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo",
               "other": "Guitarras y teclados", "instrumental": "Banda"}
 GM_KICK, GM_SNARE, GM_HAT = 36, 38, 42
+WEAK_KICK = 0.35  # por debajo de esta fuerza, un "bombo" es casi siempre el bajo o el redoblante que se cuela
 
 
 # ---------------------------------------------------------------- MIDI (archivo estándar, sin librerías)
@@ -200,6 +201,11 @@ def bass_notes(x: np.ndarray) -> list[tuple[float, float, int, float]]:
     # ataques: subidas bruscas de volumen cortan la nota aunque repita (el bajista toca negras en la misma nota)
     rise = np.zeros(n, bool)
     rise[1:] = (rms[1:] > rms[:-1] * 1.8) & loud[1:]
+    # un cuadro suelto (20 ms) que se pierde no parte en dos a la nota que sigue sonando. Si después de él vuelve a subir
+    # el volumen es una nota nueva: medido en temas de verdad, esas caen en la grilla y las otras en cualquier lado
+    for i in np.flatnonzero((semis[2:] == semis[:-2]) & (semis[2:] > 0) & (semis[1:-1] != semis[2:])) + 1:
+        if rms[i:i + 4].max() < 1.5 * rms[i - 1:i + 1].min():
+            semis[i] = semis[i - 1]
     out = []
     i = 0
     while i < n:
@@ -209,7 +215,7 @@ def bass_notes(x: np.ndarray) -> list[tuple[float, float, int, float]]:
         j = i + 1
         while j < n and semis[j] == semis[i] and not rise[j]:
             j += 1
-        if (j - i) * hop >= 0.07:
+        if (j - i) * hop >= 0.07:  # las de tres cuadros son pasajes entre notas: su altura es puro azar
             p = int(semis[i])
             while p > 60:  # el seguidor a veces engancha el armónico: el bajo vive abajo
                 p -= 12
@@ -248,8 +254,10 @@ def drum_hits(x: np.ndarray) -> dict[int, list[tuple[float, float]]]:
     sr, n_fft, hop = sonido.SR, 1024, 441  # 10 ms
     if len(x) < n_fft * 4:
         return {}
-    frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop] * np.hanning(n_fft).astype(np.float32)
-    lg = np.log1p(100 * np.abs(np.fft.rfft(frames, axis=1))).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
+    win = np.hanning(n_fft).astype(np.float32)
+    lg = np.concatenate([np.log1p(100 * np.abs(np.fft.rfft(frames[i:i + 1024] * win, axis=1))).astype(np.float32)
+                         for i in range(0, len(frames), 1024)])
     freqs = np.fft.rfftfreq(n_fft, 1 / sr)
     hits: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for lo, hi, note, delta in ((30, 150, GM_KICK, 0.35), (200, 5000, GM_SNARE, 0.3), (7000, 16000, GM_HAT, 0.25)):
@@ -264,7 +272,8 @@ def drum_hits(x: np.ndarray) -> dict[int, list[tuple[float, float]]]:
                 last = i
         idx = np.array(keep, int)
         hits[note] = idx, flux[idx] if len(idx) else np.zeros(0)
-    kick = hits[GM_KICK][0]
+    kick, force = hits[GM_KICK]
+    kick = kick[force >= WEAK_KICK * float(np.percentile(force, 95))] if len(kick) else kick
     out: dict[int, list[tuple[float, float]]] = {}
     for note, (idx, val) in hits.items():
         if not len(idx):
@@ -274,7 +283,8 @@ def drum_hits(x: np.ndarray) -> dict[int, list[tuple[float, float]]]:
         for i, v in zip(idx, val):
             if note == GM_SNARE and len(kick) and np.min(np.abs(kick - i)) <= 3 and v < 1.5 * mid:
                 continue  # el bombo se cuela en la banda del redoblante: solo si el golpe es claramente propio
-            out.setdefault(note, []).append((i * hop / sr, min(1.0, float(v) / top)))
+            # el golpe se nota cuando llega al medio de la ventana
+            out.setdefault(note, []).append(((i * hop + n_fft / 2) / sr, min(1.0, float(v) / top)))
     return out
 
 

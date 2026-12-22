@@ -19,6 +19,7 @@ Dialog {
         }
     }
     T { width: parent.width; text: Theme.win ? "El celular tiene que estar en el mismo wifi que esta PC. Si no abre, aceptá el aviso de Windows para redes privadas."
+                         : !Theme.mac ? "El celular tiene que estar en el mismo wifi que esta PC. Si no abre, fijate que el firewall deje pasar los puertos 8765 y 8767."
                          : "El celular tiene que estar en el mismo wifi que esta Mac. Si no abre, aceptá el aviso de la Mac para conexiones entrantes y para la red local."; size: 22; color: Theme.soft; wrapMode: Text.Wrap }
     Btn { text: "Listo"; preferred: true; onActivated: d.done(undefined) }
 }

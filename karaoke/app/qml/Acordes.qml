@@ -28,8 +28,8 @@ Dialog {
         }
     }
     Field { id: link; width: parent.width; size: 23; icon: 0xE71B; hint: "O pegá el enlace de un cifrado (Ultimate Guitar o LaCuerda)"; onAccepted: go.activate() }
-    Row {
-        spacing: Theme.px(16)
+    Flow {
+        width: parent.width; spacing: Theme.px(16)
         Btn { id: go; text: "Usar ese enlace"; primary: true; enabled: link.text.trim().startsWith("https://"); onActivated: { app.redoChords(m.sid, link.text.trim(), false); m.done(true) } }
         Btn { text: m.looking ? "Buscando…" : "Ver otras versiones"; preferred: true; enabled: !m.looking && !m.found
             onActivated: { m.looking = true; app.call("GET", "/api/songs/" + m.sid + "/chords/options", {}, (r, e) => { if (m) { m.looking = false; m.found = r || [] } }) } }

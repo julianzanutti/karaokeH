@@ -21,7 +21,7 @@ Page {
             Rectangle { anchors.fill: parent; radius: Theme.px(26); color: c.focused ? Theme.text : Theme.panel }
             Column { anchors.centerIn: parent; spacing: Theme.px(4)
                 T { anchors.horizontalCenter: parent.horizontalCenter; text: c.modelData ? c.modelData.avatar : "＋"; size: 72; color: c.focused ? Theme.ink : Theme.text }
-                T { anchors.horizontalCenter: parent.horizontalCenter; text: c.modelData ? c.modelData.name : "Jugador nuevo"; title: true; size: 34; color: c.focused ? Theme.ink : c.modelData ? c.modelData.color : Theme.text }
+                T { width: c.width - Theme.px(32); horizontalAlignment: Text.AlignHCenter; text: c.modelData ? c.modelData.name : "Jugador nuevo"; title: true; size: 34; color: c.focused ? Theme.ink : c.modelData ? c.modelData.color : Theme.text }
                 T { anchors.horizontalCenter: parent.horizontalCenter; visible: !!c.modelData; text: c.st ? c.st.songs + " temas · mejor " + Number(c.st.best).toLocaleString(Qt.locale("es_AR"), "f", 0) : "Todavía no cantó"; size: 21; color: c.focused ? "#555" : Theme.soft } }
             TapHandler { onTapped: c.activate() }
         }

@@ -4,6 +4,8 @@
   python instalador/armar.py --librerias   además renueva las versiones de las librerías (requisitos.lock)
 
 Hacen falta uv e Inno Setup 6. Lo que pesa (PyTorch, Qt, modelos) no va adentro: lo baja karaoke/preparar.py en cada PC.
+El de la Mac y el de Linux se arman en GitHub (instalador/mac/armar_mac.sh, instalador/linux/armar_linux.sh). El de Linux
+usa de acá `--candados <carpeta de trabajo> <carpeta de la app>`.
 """
 from __future__ import annotations
 
@@ -34,7 +36,40 @@ def version() -> str:
     return re.search(r'__version__ = "([\d.]+)"', (ROOT / "karaoke/__init__.py").read_text("utf-8")).group(1)
 
 
+def blocks(lock: str) -> dict[str, str]:
+    """Un candado de uv, separado en {librería: su versión con las huellas}."""
+    return {b.split("==")[0]: b.rstrip() for b in re.split(r"\n(?=\S)", lock.strip()) if "==" in b}
+
+
+def split_locks(full: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """full: el candado entero de cada PyTorch {"cpu": ..., "cu128": ...}. Devuelve el de lo que va instalado en el paquete
+    (todo menos PyTorch) y el de lo que agrega cada PyTorch: el mismo y, con CUDA, las librerías de NVIDIA."""
+    base = blocks(full["cpu"])
+    base.pop("torch")
+    extra = {}
+    for v, lock in full.items():
+        mine = blocks(lock)
+        bad = [n for n in base if n in mine and mine[n].split()[0] != base[n].split()[0]]
+        if bad:
+            sys.exit(f"Con PyTorch {v} cambian versiones que ya van en el paquete: {', '.join(bad)}")
+        extra[v] = "\n".join(b for n, b in mine.items() if n not in base) + "\n"
+    return "\n".join(base.values()) + "\n", extra
+
+
+def linux_locks(work: Path, app: Path) -> None:
+    """todo-cpu.lock, todo-cu128.lock... -> librerias.lock (lo instala el armado) y torch-*.lock (los usa preparar.py).
+    requisitos.lock son todos los torch-*.lock juntos: si cambia, hay que preparar de nuevo."""
+    base, extra = split_locks({p.stem.removeprefix("todo-"): p.read_text("utf-8")
+                               for p in sorted(work.glob("todo-*.lock"))})
+    (work / "librerias.lock").write_text(base, "utf-8", newline="\n")
+    for v, lock in extra.items():
+        (app / f"torch-{v}.lock").write_text(lock, "utf-8", newline="\n")
+    (app / "requisitos.lock").write_text("".join(extra.values()), "utf-8", newline="\n")
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--candados"]:
+        return linux_locks(Path(sys.argv[2]), Path(sys.argv[3]))
     uv = shutil.which("uv") or sys.exit("Falta uv: https://docs.astral.sh/uv/")
     iscc = next((p for p in ISCC if p and Path(p).exists()), None) or sys.exit("Falta Inno Setup 6: https://jrsoftware.org")
     lock = HERE / "requisitos.lock"
@@ -52,8 +87,8 @@ def main() -> None:
         shutil.copy2(ROOT / f, SRC / f)
     shutil.copy2(uv, SRC / "uv.exe")
     # torch va aparte: cada PC baja el de su placa (ver preparar.py)
-    blocks = re.split(r"\n(?=\S)", lock.read_text("utf-8"))
-    (SRC / "requisitos.lock").write_text("\n".join(b for b in blocks if not b.startswith("torch==")), "utf-8", newline="\n")
+    libs = re.split(r"\n(?=\S)", lock.read_text("utf-8"))
+    (SRC / "requisitos.lock").write_text("\n".join(b for b in libs if not b.startswith("torch==")), "utf-8", newline="\n")
     (SRC / "instalado").write_text("Los temas y los modelos van a %LOCALAPPDATA%\\KaraokeH\n", "utf-8")
 
     cache = HERE / "python"  # Python completo y portátil: no toca el que tenga la PC

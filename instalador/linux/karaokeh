@@ -1,0 +1,58 @@
+#!/bin/bash
+# Abre KaraokeH con el Python que viene adentro, sin mezclarse con otro que haya en la PC.
+#
+#   karaokeh                 abre la app (la primera vez, antes baja lo que falta)
+#   karaokeh --reparar       vuelve a bajar PyTorch (si cambiaste la placa, le instalaste el driver, o algo quedó mal)
+#   karaokeh --desinstalar
+APP="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PY="$APP/runtime/bin/python3"
+LOGS="${XDG_DATA_HOME:-$HOME/.local/share}/KaraokeH"
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
+cd "$APP" || exit 1
+
+avisar() {  # desde el menú no hay una terminal donde leer: se usa el cartel que tenga el escritorio
+  echo "$1" >&2
+  if command -v zenity >/dev/null; then zenity --error --no-markup --width=520 --title=KaraokeH --text="$1"
+  elif command -v kdialog >/dev/null; then kdialog --title KaraokeH --error "$1"
+  elif command -v notify-send >/dev/null; then notify-send -t 30000 KaraokeH "$1"
+  fi 2>/dev/null
+}
+
+correr() {  # si a este script le piden que se cierre, cierra también lo que abrió
+  "$PY" -m "$@" &
+  local p=$!
+  trap 'kill $p 2>/dev/null' TERM INT HUP
+  wait $p
+}
+
+caida() {  # con un paquete del sistema de menos, Qt no puede ni mostrar una ventana para contarlo
+  local falta; falta=$(bash "$APP/paquetes.sh" --faltan)
+  if [ -n "$falta" ]; then
+    avisar "A KaraokeH le faltan cosas del sistema. Abrí una terminal, pegá esto y probá de nuevo:
+
+$(bash "$APP/paquetes.sh")"
+  else
+    avisar "KaraokeH se cerró al abrir. Probá con «Reparar KaraokeH» (clic derecho en el ícono).
+El motivo queda en $1"
+  fi
+}
+
+case "${1:-}" in
+  --desinstalar) exec bash "$APP/desinstalar.sh" ;;
+  --reparar) rm -f "$APP/ia/listo.lock"; shift ;;
+esac
+
+# La primera vez, o si una versión nueva cambió PyTorch: karaoke/preparar.py baja lo que falta
+if [ "$(cat "$APP/requisitos.lock")" != "$(cat "$APP/ia/listo.lock" 2>/dev/null)" ]; then
+  correr karaoke.preparar
+  code=$?
+  # 1 = lo cerraron a mitad de camino; 130 y 143 = pidieron que se cierre
+  case $code in 0) ;; 1|130|143) exit 1 ;; *) caida "$LOGS/preparar.log"; exit 1 ;; esac
+fi
+
+SECONDS=0
+correr karaoke.app "$@"
+code=$?
+case $code in 0|130|143) ;; *) [ $SECONDS -gt 15 ] || caida "$LOGS/library/logs/pantalla.log" ;; esac
+exit $code

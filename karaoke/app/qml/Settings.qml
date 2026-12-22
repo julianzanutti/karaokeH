@@ -17,6 +17,7 @@ Page {
             { k: "highlight", t: "Color de la letra", o: [["player", "El del jugador"], ["#ff3d7f", "Fucsia"], ["#3dd6ff", "Celeste"], ["#ffd23d", "Amarillo"], ["#5dff9b", "Verde"], ["#b43dff", "Violeta"], ["#ff8a3d", "Naranja"]], i: "«El del jugador» pinta con el color de quien canta: en dueto, cada uno con el suyo." },
             { k: "show_next_line", t: "Mostrar la línea que sigue", i: "Debajo de la línea actual, más chica, para ir leyendo antes." },
             { k: "countdown", t: "Aviso antes de cantar", i: "Tres puntos que se apagan antes de una línea que llega después de un silencio largo." },
+            { k: "next_notice", t: "Aviso de quién sigue", i: "Cerca del final de cada tema, dice quién canta después y qué." },
             { k: "show_video", t: "Video de fondo", i: "Apagado, se ve un fondo de luces que late con la música y gasta menos." },
             { k: "video_dim", t: "Oscurecer el video", min: 0, max: 0.95, i: "Más alto, la letra resalta más. En 0 % el video se ve tal cual." },
             { k: "show_pitch", t: "Carriles de notas", i: "Las barras de la melodía, con la estela de tu voz." },
@@ -35,6 +36,8 @@ Page {
             { k: "metronome_sound", t: "Sonido del metrónomo", o: [["click", "Clic"], ["madera", "Madera"], ["campana", "Campana"]], i: "El 1 del compás siempre suena más agudo." },
             { k: "metronome_eighths", t: "Marcar las corcheas", i: "Un golpe suave entre pulso y pulso." },
             { k: "metronome_volume", t: "Volumen del metrónomo", min: 0, max: 1, i: "Suena aunque los sonidos de los menús estén apagados." },
+            { k: "note_lane", t: "Notas del bajo y golpes de la batería", i: "Debajo de los acordes, lo que toca cada uno: el bajo en tablatura y la batería golpe por golpe. Salen del audio, puede haber alguna de más." },
+            { k: "sheet_size", t: "Tamaño del cifrado", min: 0.7, max: 1.6, i: "Para leerlo desde lejos, con la guitarra colgada." },
             { k: "lefty", t: "Diagramas para zurdos", i: "Las cuerdas de la guitarra dibujadas al revés." },
             { k: "loop_count_in", t: "Cuenta en cada vuelta", i: "Al repetir una parte, la cuenta antes de cada vuelta: da tiempo a volver a la posición." },
             { k: "daw_auto", t: "Pistas para DAW de cada tema nuevo", i: "Al terminar de preparar un tema se guardan sus pistas separadas en WAV (Música → «KaraokeH - Pistas»), listas para Ableton, FL Studio, Logic o Reaper." },
@@ -50,11 +53,12 @@ Page {
             { k: "autotune", t: "Afinador", o: [["off", "Apagado"], ["soft", "Suave (natural)"], ["hard", "Fuerte (robot)"]], i: "Corre tu voz hacia la nota de la canción. Solo cambia lo que se escucha: el puntaje es con tu voz real." },
             { k: "anti_feedback", t: "Cortar los pitidos solo", i: "Cuando el micrófono escucha a los parlantes se arma un pitido que crece. Esto lo detecta y lo corta sin tocar la voz." },
             { k: "noise_gate", t: "Filtro de ruido", min: 0, max: 1, f: v => v ? Math.round(v * 100) + " %" : "Apagado", i: "Baja el micrófono cuando nadie canta, para que no retumbe. Si te corta el principio de las frases, bajalo." },
+            { k: "record", t: "Grabar lo que se canta", i: "Al terminar te podés escuchar, y guardarlo si te gustó. Se queda solo la última vez, en esta máquina." },
             { k: "phone_audio", t: "Voz de los celulares por los parlantes", i: "Apagado, el celular sirve solo para el puntaje." },
             { k: "mic_delay", t: "Demora de los micrófonos", min: 0, max: 0.5, s: 0.01, f: p.ms, i: "Si cantás justo y la estela de tu voz aparece tarde, subilo de a poco." },
             { k: "phone_delay", t: "Demora de los celulares", min: 0, max: 0.6, s: 0.01, f: p.ms, i: "Lo mismo para los celulares: depende del wifi de tu casa." } ]],
         ["Sonido", [
-            { k: "_out", t: "Por dónde suena", i: "La música y las voces. «La de " + (Theme.win ? "Windows" : "la Mac") + "» sigue a la salida predeterminada si cambia." },
+            { k: "_out", t: "Por dónde suena", i: "La música y las voces. «" + (Theme.win ? "La de Windows" : Theme.mac ? "La de la Mac" : "La del sistema") + "» sigue a la salida predeterminada si cambia." },
             { k: "tv_delay", t: "Demora de la tele", min: 0, max: 0.5, s: 0.01, f: p.ms, i: "Algunas teles y barras de sonido atrasan el sonido. Si la letra va adelantada en todos los temas, subilo." },
             { k: "guide_default", t: "Voz guía", min: 0, max: 1, i: "Cuánto se escucha la voz original de fondo. Un poquito ayuda a no perderse." },
             { k: "previews", t: "Escuchar un pedacito al elegir", i: "Al pararte sobre un tema suena el estribillo." },
@@ -67,7 +71,7 @@ Page {
             { k: "line_ratings", t: "Cartel en cada línea", i: "¡PERFECTO!, ¡GENIAL!… y los combos." },
             { k: "golden_notes", t: "Notas doradas", i: "Las notas largas más lindas del tema valen puntos extra." },
             { k: "results_screen", t: "Resultados al terminar", i: "Estrellas, récords y el ganador." },
-            { k: "pad_icons", t: "Dibujos de los botones", o: [["auto", "Según el mando"], ["ps", "PlayStation"], ["xbox", "Xbox"], ["switch", "Switch"]], i: "Los mandos de PlayStation, Xbox y Switch andan por cable o Bluetooth: se conectan en Windows y listo." },
+            { k: "pad_icons", t: "Dibujos de los botones", o: [["auto", "Según el mando"], ["ps", "PlayStation"], ["xbox", "Xbox"], ["switch", "Switch"]], i: "Los mandos de PlayStation, Xbox y Switch andan por cable o Bluetooth: se conectan y listo." },
             { k: "pad_rumble", t: "Vibración del mando", i: "Vibra con las líneas perfectas." } ]],
         ["Rendimiento", [
             { k: "separation", t: "Separación de la voz", o: [["alta", "Alta calidad"], ["rapida", "Rápida"]], i: "«Alta» casi no deja restos de voz y se puede cantar a los ~20 segundos. «Rápida» es para placas de video chicas." },
@@ -94,10 +98,15 @@ Page {
             { k: "ai_reserve", t: "Memoria de video que queda libre", o: [["auto", "Según la placa"], ["1", "1 GB"], ["2", "2 GB"], ["4", "4 GB"], ["6", "6 GB"]], i: "Lo que la IA no toca, para juegos y otros programas. Si un tema queda esperando la placa, probá con menos." },
             { k: "_models", t: "Modelos bajados", b: "Ver", i: "Cuáles están en el disco, cuánto ocupan, y borrar los que no uses." },
             { k: "_ai_reset", t: "Volver a lo recomendado", b: "Restablecer", i: "Solo estas opciones avanzadas." } ]],
-        [Theme.win ? "Esta PC" : "Esta Mac", [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_news", t: "Novedades (versión " + app.newsObj.version + ")", b: "Ver", i: "Qué cambió en cada versión. Aparecen solas la primera vez que abrís la app después de actualizar." }, { k: "_diag", t: "Datos para pedir ayuda", b: "Copiar", i: "Copia la versión, la placa de video, los ajustes y los últimos avisos, sin tu nombre ni tus carpetas. Pegalo en un mensaje si algo no anda. Puede traer nombres de temas." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
+        ["Esta " + Theme.pc, [ { k: "_pc", t: "", i: "" }, { k: "_update", t: "", b: "Buscar", i: "La app avisa sola cuando hay una versión nueva. Los temas, jugadores y puntajes no se tocan." }, { k: "_news", t: "Novedades (versión " + app.newsObj.version + ")", b: "Ver", i: "Qué cambió en cada versión. Aparecen solas la primera vez que abrís la app después de actualizar." }, { k: "_diag", t: "Datos para pedir ayuda", b: "Copiar", i: "Copia la versión, la placa de video, los ajustes y los últimos avisos, sin tu nombre ni tus carpetas. Pegalo en un mensaje si algo no anda. Puede traer nombres de temas." }, { k: "_folder", t: "Carpeta de los temas", b: "Abrir", i: "Los videos, las pistas y las letras. Para un respaldo, copiala." }, { k: "_reset", t: "Ajustes de fábrica", b: "Restablecer", i: "Los temas, jugadores y puntajes no se tocan." } ]]
     ]
     function opened() { app.refreshDevices(); app.call("GET", "/api/storage", {}, r => { if (p) p.storage = r }) }
     function closed() { app.testMics(false) }
+    function input(a) { // con el mando: Atrás vuelve primero a las categorías
+        if (a !== "back" || !Nav.current) return false
+        for (let i = Nav.current; i; i = i.parent) if (i === fl) { Nav.focus(sides.itemAt(tab), true); return true }
+        return false
+    }
     onTabChanged: { info = ""; app.testMics(p.groups[tab][0] === "Voz y micrófonos") }
     function press(k) {
         if (k === "_chords") app.call("POST", "/api/chords/all", {}, r => { if (r) app.toast("Sacando los acordes de " + r.queued + " temas, de fondo") })
@@ -107,7 +116,7 @@ Page {
         else if (k === "_out_open") app.openOut("")
         else if (k === "_out_reset") app.setOutDir("")
         else if (k === "_models") ui.dialog("Modelos")
-        else if (k === "_ai_reset") { const d = { ai_voice: "voz", ai_backing: "coros", ai_band: "banda", whisper_model: "large-v3", ai_passes: "2", ai_device: "auto", ai_reserve: "auto" }; for (const x in d) app.setPref(x, d[x]); app.toast("Listo: los modelos recomendados") }
+        else if (k === "_ai_reset") { app.resetAi(); app.toast("Listo: los modelos recomendados") }
         else if (k === "_diag") app.copyDiagnostics()
         else if (k === "_folder") app.openFolder("")
         else if (k === "_update") app.newsObj.press()
@@ -119,7 +128,7 @@ Page {
         id: side
         anchors { left: parent.left; leftMargin: Theme.px(64); top: parent.top; topMargin: Theme.px(10) }
         width: Theme.px(360); spacing: Theme.px(8)
-        Repeater { model: p.groups; Focusable { id: g; required property var modelData; required property int index; preferred: index === p.tab; width: side.width; height: Theme.px(74); hoverFocus: false
+        Repeater { id: sides; model: p.groups; Focusable { id: g; required property var modelData; required property int index; preferred: index === p.tab; width: side.width; height: Theme.px(74); hoverFocus: false
             onEntered: p.tab = index
             onActivated: Nav.move("right")
             Rectangle { anchors.fill: parent; radius: Theme.px(18); color: g.focused ? Theme.text : p.tab === g.index ? Theme.raised : "transparent" }

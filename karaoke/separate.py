@@ -27,8 +27,13 @@ SR = sonido.SR
 Say = Callable[[float, str], None]
 
 
+def variant_of(settings: Settings, name: str) -> str:
+    """El modelo elegido en Ajustes para ese papel (voz, coros, banda; la letra tiene uno solo)."""
+    return {"voz": settings.ai_voice, "coros": settings.ai_backing, "banda": settings.ai_band}.get(name, name)
+
+
 def load(settings: Settings, name: str, say: Say | None = None):
-    variant = {"voz": settings.ai_voice, "coros": settings.ai_backing, "banda": settings.ai_band}.get(name, name)
+    variant = variant_of(settings, name)
     label = pesos.MODELS[variant]["label"]
     return pesos.load(settings.models_dir, name, pesos.device(settings.device),
                       (lambda p: say(p * 0.02, f"Bajando el {label} (solo la primera vez): {p:.0%}")) if say else None,

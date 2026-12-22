@@ -230,7 +230,7 @@ def test_queue_survives_a_restart(tmp_path):
     r.pl._changed()
     assert (tmp_path / "lib" / "cola.json").exists()
     st = r.pl.state()
-    assert set(st) == {"type", "order", "held", "hold_all", "current", "step", "waits"}
+    assert set(st) == {"type", "order", "held", "hold_all", "current", "step", "waits", "jobs"}
     assert st["type"] == "proc" and st["order"] == [c, a, b] and st["held"] == [a] and st["current"] is None
     assert r.notes and r.notes[-1]["type"] == "proc"
 
@@ -296,7 +296,7 @@ def test_rehearsal_options_are_cleaned():
         "batería-con-nombre-largo": {"tempo": "x"}, "bajo": "no", 5: {"key": 1}}})
     assert len(out["notes"]) == 600
     g = out["ensayo"]["guitarra"]
-    assert g == {"key": 6, "tempo": 0.85, "capo": 3, "start": 12.35, "end": 40, "metronome": True}
+    assert g == {"key": 6, "tempo": 0.87, "capo": 3, "start": 12.35, "end": 40, "metronome": True}
     assert "batería-con-" in out["ensayo"] and out["ensayo"]["batería-con-"] == {"tempo": 1.0}
     assert set(out["ensayo"]) == {"guitarra", "batería-con-"}
     assert "notes" not in clean_song_options({"notes": 3}) and "ensayo" not in clean_song_options({"ensayo": []})

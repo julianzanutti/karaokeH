@@ -6,7 +6,8 @@
    CUÁNDO suena cada uno. Sin cifrado se detectan solo del audio (mayores, menores y séptimas).
 4. Las líneas del cifrado se ubican en el tiempo comparándolas con la letra sincronizada.
 
-Resultado: acordes.json en la carpeta del tema. Todo en numpy, en el procesador: ~2 s por tema.
+Resultado: acordes.json en la carpeta del tema (y toques.json, ver toques.py). Todo en numpy, en el procesador.
+Si cambia la forma de medir se sube VERSION: los temas viejos se rehacen solos cuando no hay nada que hacer (`again`).
 """
 from __future__ import annotations
 
@@ -21,11 +22,11 @@ from typing import Any
 import numpy as np
 
 from . import teoria as K
-from .correcciones import real_bpm
+from .correcciones import apply_edits, clean_edits, real_bpm
 from .lyrics import norm
 
 log = logging.getLogger("karaoke.acordes")
-VERSION = 2
+VERSION = 3  # 3: tiempos centrados y afinados al golpe, afinación de la grabación, partes sin letra en su lugar
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/131.0 Safari/537.36", "Accept-Language": "es-AR,es;q=0.9,en;q=0.6"}
 SR = 11025
@@ -241,71 +242,174 @@ def _mono(path: Path) -> np.ndarray:
     return soxr.resample(x.mean(1), sr, SR, quality="LQ").astype(np.float32)
 
 
-def _stft_mag(x: np.ndarray, n_fft: int) -> np.ndarray:
+def _stft_mag(x: np.ndarray, n_fft: int, hop: int = HOP) -> np.ndarray:
+    """(cuadros, frecuencias). El cuadro i está CENTRADO en i * hop: sin eso cada tiempo salía media ventana antes
+    (46 ms en los pulsos, 186 ms en el croma) y los acordes cambiaban un pulso antes que la música."""
+    x = np.pad(x, (n_fft // 2, n_fft // 2))
     win = np.hanning(n_fft).astype(np.float32)
-    n = 1 + max(0, len(x) - n_fft) // HOP
-    idx = np.arange(n_fft)[None, :] + HOP * np.arange(n)[:, None]
-    frames = x[idx] * win
-    return np.abs(np.fft.rfft(frames, axis=1)).astype(np.float32)  # (frames, bins)
+    frames = np.lib.stride_tricks.sliding_window_view(x, n_fft)[::hop]
+    out = np.empty((len(frames), n_fft // 2 + 1), np.float32)
+    for i in range(0, len(frames), 1024):  # de a tandas: entero pedía 600 MB en un tema largo
+        out[i:i + 1024] = np.abs(np.fft.rfft(frames[i:i + 1024] * win, axis=1))
+    return out
 
 
-def onset_env(drums: np.ndarray) -> np.ndarray:
-    S = np.log1p(100 * _stft_mag(drums, 1024))
-    flux = np.maximum(0, np.diff(S, axis=0)).sum(1)
-    flux = np.concatenate([[0], flux])
-    flux -= np.convolve(flux, np.ones(16) / 16, "same")
-    flux = np.maximum(flux, 0)
-    return flux / (flux.std() + 1e-9)
+# ---- pulso: los ataques se miran cada 5 ms (con cuadros de 46 ms cada pulso bailaba hasta 23 ms)
+FINE = 55
+DT = FINE / SR
 
 
-def beats_of(env: np.ndarray) -> tuple[float, np.ndarray]:
-    """Tempo (pulsos por minuto) y momento de cada pulso (s), con programación dinámica (Ellis 2007)."""
-    fps = SR / HOP
-    ac = np.correlate(env, env, "full")[len(env) - 1:]
-    lags = np.arange(len(ac))
-    bpm_of = 60 * fps / np.maximum(lags, 1)
-    ok = (bpm_of >= 60) & (bpm_of <= 200)
-    weight = np.exp(-0.5 * (np.log2(bpm_of / 115) / 0.9) ** 2)  # se prefieren tempos de canción
-    score = np.where(ok, ac * weight, 0)
-    lag = int(np.argmax(score))
-    # refinado: el pico exacto con interpolación
-    if 1 <= lag < len(ac) - 1:
-        a, b, c = ac[lag - 1], ac[lag], ac[lag + 1]
-        lag_f = lag + 0.5 * (a - c) / (a - 2 * b + c + 1e-9)
-    else:
-        lag_f = float(lag)
-    period = lag_f
-    n = len(env)
-    best = np.zeros(n)
-    back = -np.ones(n, int)
+def onset_env(x: np.ndarray) -> np.ndarray:
+    """Cuánto ataca la música en cada momento (i * DT). Medido contra los golpes de 16 temas: corrido 0 a 3 ms."""
+    S = np.log1p(100 * _stft_mag(x, 256, FINE))
+    flux = np.concatenate([[0], np.maximum(0, np.diff(S, axis=0)).sum(1)])
+    return flux / (float(np.percentile(flux, 99)) + 1e-9)
+
+
+def _level(x: np.ndarray, n: int) -> np.ndarray:
+    """Volumen alrededor de cada momento (i * DT), en ventanas de 3 s."""
+    w = int(3 * SR)
+    cs = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+    at = np.arange(n) * FINE
+    return np.sqrt((cs[np.clip(at + w // 2, 0, len(x))] - cs[np.clip(at - w // 2, 0, len(x))]) / w)
+
+
+def pulse_env(drums: np.ndarray | None, band: np.ndarray) -> np.ndarray:
+    """Los ataques que marcan el pulso: la batería y, donde no toca (intro, cortes, temas sin batería), el resto."""
+    rest = onset_env(band)
+    if drums is None:
+        return rest
+    hits = onset_env(drums)
+    n = min(len(hits), len(rest))
+    ref = 0.25 * max(float(np.percentile(_level(drums, n), 90)), 0.3 * float(np.percentile(_level(band, n), 90)))
+    there = np.clip(_level(drums, n) / (ref + 1e-9), 0, 1)
+    return hits[:n] * there + rest[:n] * (1 - there)
+
+
+def _blur(x: np.ndarray, sd: float) -> np.ndarray:
+    k = np.arange(-int(4 * sd), int(4 * sd) + 1)
+    g = np.exp(-0.5 * (k / sd) ** 2)
+    return np.convolve(x, g / g.sum(), "same")
+
+
+def tempo_of(env: np.ndarray, hint: float = 0.0) -> float:
+    """Pulsos por minuto. Se pide que el pulso se repita también cada 2 y cada 4: así no gana el que va de a tres
+    contra dos (un tema de 94 salía a 62). hint = el tempo que ya tenía el tema: ante la duda (81 o 162) se respeta."""
+    e = np.maximum(0, env - np.convolve(env, np.ones(int(0.4 / DT)) / int(0.4 / DT), "same"))
+    n = len(e)
+    size = 1 << int(np.ceil(np.log2(2 * n)))
+    ac = _blur(np.fft.irfft(np.abs(np.fft.rfft(e, size)) ** 2)[:n], 0.01 / DT)
+    bpm = np.exp(np.linspace(np.log(60), np.log(200), 700))
+    lag = 60 / bpm / DT
+    score = sum(w * np.interp(lag * k, np.arange(n), ac, right=0) for k, w in ((1, 1.0), (2, 0.5), (4, 0.25)))
+    score = score * np.exp(-0.5 * (np.log2(bpm / 115) / 0.9) ** 2)  # se prefieren tempos de canción
+    if hint:
+        score = np.where(np.abs(bpm / hint - 1) < 0.04, score * 1.25, score)
+    return float(bpm[int(np.argmax(score))])
+
+
+def beats_of(env: np.ndarray, hint: float = 0.0) -> tuple[float, np.ndarray]:
+    """Tempo (pulsos por minuto) y momento de cada pulso (s), con programación dinámica (Ellis 2007) y después
+    ajustados al ataque de verdad."""
+    e = _blur(env, 0.012 / DT)
+    e = np.maximum(0, e - np.convolve(e, np.ones(int(0.74 / DT)) / int(0.74 / DT), "same"))
+    bpm = tempo_of(e, hint)
+    n = len(e) // 2  # para el camino alcanza con pasos de 10 ms
+    e = e[: n * 2].reshape(n, 2).max(1)
+    e /= e.std() + 1e-9
+    period = 60 / bpm / (2 * DT)
     lo, hi = int(round(period * 0.5)), int(round(period * 2))
-    offs = np.arange(-hi, -lo + 1)
-    pen = -100 * (np.log(-offs / period) ** 2)
+    pen = -300 * np.log(np.arange(hi, lo - 1, -1) / period) ** 2
+    best = np.concatenate([np.full(hi, -1e9), np.zeros(n)])  # best[hi + t]: lo mejor que termina en t
+    back = np.full(n, -1)
     for t in range(n):
-        cand = t + offs
-        valid = cand >= 0
-        if valid.any():
-            sc = best[cand[valid]] + pen[valid]
-            j = int(np.argmax(sc))
-            best[t] = env[t] + sc[j]
-            back[t] = cand[valid][j]
-        else:
-            best[t] = env[t]
-    t = int(np.argmax(best[-int(period * 2):])) + n - int(period * 2)
+        if t < lo:
+            best[hi + t] = e[t]
+            continue
+        sc = best[t: t + hi - lo + 1] + pen
+        j = int(sc.argmax())
+        best[hi + t], back[t] = e[t] + sc[j], t - hi + j
+    tail = min(n, int(period * 2))
+    t = int(np.argmax(best[-tail:])) + n - tail
     path = []
     while t >= 0:
         path.append(t)
         t = back[t]
-    beats = np.array(path[::-1], float) / fps
-    return round(60 * fps / period, 1), beats
+    return round(bpm, 1), _on_the_hit(np.array(path[::-1], float) * 2 * DT, env)
 
 
-def chroma(x: np.ndarray, lo: float = 55, hi: float = 2000) -> np.ndarray:
-    """Croma (frames, 12) con un banco logarítmico de semitonos."""
+def _on_the_hit(beats: np.ndarray, env: np.ndarray) -> np.ndarray:
+    """Cada pulso, al ataque que tiene al lado (hasta 50 ms), siguiendo a sus vecinos: un golpe corrido o que falta no
+    lo mueve. Donde nadie marca el pulso se reparte parejo entre los que sí."""
+    n = len(beats)
+    if n < 8:
+        return beats
+    off = np.arange(-int(0.05 / DT), int(0.05 / DT) + 1)
+    near = np.clip(np.round(beats / DT).astype(int)[:, None] + off, 0, len(env) - 1)
+    v = env[near] * np.exp(-0.5 * (off * DT / 0.025) ** 2)
+    j = v.argmax(1)
+    hit = beats + off[j] * DT
+    sure = np.clip(v[np.arange(n), j], 0, 1)
+    sure[sure < 0.15] = 0
+    k = np.arange(-3, 4)
+    pad = lambda a: np.pad(a, 3)  # noqa: E731
+    at = np.arange(n)[:, None] + k + 3
+    trust = np.ones(n)
+    out = hit
+    for _ in range(3):  # una recta por los 7 de alrededor; los que quedan lejos de ella pesan cada vez menos
+        w = (pad(sure * trust)[at] + 1e-6 * pad(np.ones(n))[at]) * (1 - np.abs(k) / 4)
+        y, W = pad(hit)[at], w.sum(1)
+        mk, my = (w * k).sum(1) / W, (w * y).sum(1) / W
+        var = (w * (k - mk[:, None]) ** 2).sum(1)
+        slope = (w * (k - mk[:, None]) * (y - my[:, None])).sum(1) / np.maximum(var, 1e-12)
+        out = my - slope * mk
+        trust = 1 / (1 + ((hit - out) / 0.012) ** 2)
+    good = np.flatnonzero(((pad(sure * trust)[at] > 0.1).sum(1) >= 3))
+    if len(good) < 8:
+        return beats
+    idx = np.arange(n)
+    even = np.interp(idx, good, out[good])
+    for ends, side in ((good[:16], idx < good[0]), (good[-16:], idx > good[-1])):
+        if side.any():  # antes del primer golpe y después del último: el tempo que se traía
+            per, zero = np.polyfit(ends, out[ends], 1)
+            anchor = good[0] if side[0] else good[-1]
+            even[side] = out[anchor] + per * (idx[side] - anchor)
+    out = np.where(np.isin(idx, good), out, even)
+    out = out[(out >= 0) & (out <= len(env) * DT)]
+    return out
+
+
+def tuning(xs: list[np.ndarray]) -> float:
+    """Cuántos centésimos de semitono (-50 a 50) está la grabación por encima del La 440: muchos temas viejos o en vivo
+    no están a 440 y la guitarra afinada con el celular suena desafinada contra ellos.
+    Cada pico claro del espectro dice qué tan lejos cae de la nota más cercana; se promedian como ángulos (49 y -49 son
+    casi lo mismo). Solo hasta 1000 Hz: de ahí para arriba mandan los armónicos impares, que no caen en la escala."""
+    size, acc = 8192, 0j
+    win = np.hanning(size).astype(np.float32)
+    lo, hi = int(75 * size / SR), int(1000 * size / SR)
+    for x in xs:
+        if len(x) < size:
+            continue
+        frames = np.lib.stride_tricks.sliding_window_view(x, size)[::size // 2]
+        for i in range(0, len(frames), 256):
+            m = np.abs(np.fft.rfft(frames[i:i + 256] * win, axis=1))[:, : hi + 2]
+            a, b, c = m[:, lo - 1:hi - 1], m[:, lo:hi], m[:, lo + 1:hi + 1]
+            peak = (b > a) & (b >= c) & (b > 0.1 * m.max(1, keepdims=True)) & (b > 1.0)
+            if not peak.any():
+                continue
+            la, lb, lc = (np.log(v[peak] + 1e-9) for v in (a, b, c))
+            bins = np.nonzero(peak)[1] + lo + 0.5 * (la - lc) / (la - 2 * lb + lc - 1e-9)
+            semis = 12 * np.log2(bins * SR / size / 440)
+            acc += (b[peak] * np.exp(2j * np.pi * semis)).sum()
+    return round(float(np.angle(acc) / (2 * np.pi) * 100), 1) if acc else 0.0
+
+
+def chroma(x: np.ndarray, lo: float = 55, hi: float = 2000, cents: float = 0.0) -> np.ndarray:
+    """Croma (frames, 12) con un banco logarítmico de semitonos, corrido a la afinación de la grabación."""
     n_fft = 4096
     S = _stft_mag(x, n_fft) ** 2
     freqs = np.fft.rfftfreq(n_fft, 1 / SR)
-    midi = 69 + 12 * np.log2(np.maximum(freqs, 1) / 440)
+    midi = 69 + 12 * np.log2(np.maximum(freqs, 1) / 440) - cents / 100
     W = np.zeros((len(freqs), 12), np.float32)
     lo_m, hi_m = 69 + 12 * np.log2(lo / 440), 69 + 12 * np.log2(hi / 440)
     for m in range(int(np.ceil(lo_m)), int(hi_m)):
@@ -322,7 +426,8 @@ def sync(C: np.ndarray, beats: np.ndarray, sub: int = 2) -> tuple[np.ndarray, np
     for a, b in zip(beats, beats[1:]):
         edges += [a + (b - a) * k / sub for k in range(1, sub)] + [b]
     edges = np.array(edges)
-    fr = np.clip((edges * fps).astype(int), 0, len(C) - 1)
+    # un cuadro (46 ms) antes: la ventana ya ve el acorde que viene un rato antes de que suene
+    fr = np.clip(np.round(edges * fps).astype(int) - 1, 0, len(C) - 1)
     out = np.array([np.median(C[a:max(b, a + 1)], axis=0) for a, b in zip(fr, fr[1:])])
     return out, edges[:-1]
 
@@ -341,14 +446,14 @@ def templates(vocab: list[str]) -> np.ndarray:
     return T / (np.linalg.norm(T, axis=1, keepdims=True) + 1e-9)
 
 
-def viterbi(obs: np.ndarray, stay: float) -> np.ndarray:
-    """obs: (n, k) log-verosimilitud. Cambiar de acorde cuesta `stay`."""
+def viterbi(obs: np.ndarray, stay: float, off: float = 0.0) -> np.ndarray:
+    """obs: (n, k) log-verosimilitud. Cambiar de acorde cuesta `stay`, y `off` más en las filas impares."""
     n, k = obs.shape
     score = obs[0].copy()
     back = np.zeros((n, k), int)
     for t in range(1, n):
         best = int(np.argmax(score))
-        moved = score[best] - stay
+        moved = score[best] - stay - (off if t % 2 else 0)
         keep = score >= moved
         back[t] = np.where(keep, np.arange(k), best)
         score = np.where(keep, score, moved) + obs[t]
@@ -369,7 +474,7 @@ def detect(feat: np.ndarray, vocab: list[str], stay: float = 1.6, bias: np.ndarr
     if bias is not None:
         sim = sim + bias
     obs = 4.0 * sim
-    path = viterbi(obs, stay)
+    path = viterbi(obs, stay, 0.5)  # hay dos filas por pulso: en el contratiempo se cambia menos
     return path, float(sim[np.arange(len(path)), path].mean())
 
 
@@ -400,12 +505,19 @@ def _sheet_vocab(sheet: dict) -> list[str]:
     return list(seen)
 
 
-def _place_sheet(sheet: dict, lines: list[dict], segs: list[dict]) -> None:
-    """Le pone tiempo a cada renglón cantado del cifrado comparándolo con la letra sincronizada (en orden)."""
-    sung = [i for i, ln in enumerate(sheet["lines"]) if ln["kind"] in ("sung", "lyric", "mixed")]
+# las partes que se cantan. Las demás (intro, solo, interludio, riff...), si traen acordes propios, van donde termina lo
+# cantado y no pegadas al renglón que sigue
+SUNG = re.compile(r"(?i)verse|verso|estrofa|chorus|coro|estribillo|refrain|bridge|puente")
+
+
+def _place_sheet(sheet: dict, lines: list[dict], bars: list[float], end: float) -> None:
+    """Le pone tiempo a cada renglón cantado del cifrado comparándolo con la letra sincronizada (en orden), y después
+    a lo que queda entre medio: las partes y los renglones que se tocan sin cantar."""
+    rows = sheet["lines"]
+    sung = [i for i, ln in enumerate(rows) if ln["kind"] in ("sung", "lyric", "mixed")]
     if not sung or not lines:
         return
-    A = [norm(sheet["lines"][i]["text"]) for i in sung]
+    A = [norm(rows[i]["text"]) for i in sung]
     B = [norm(ln["text"]) for ln in lines]
     n, m = len(A), len(B)
     sim = np.array([[difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0 for b in B] for a in A])
@@ -418,27 +530,91 @@ def _place_sheet(sheet: dict, lines: list[dict], segs: list[dict]) -> None:
             k = int(np.argmax(opts))
             D[i, j], P[i, j] = opts[k], k
     i, j = n, m
+    found: list[int] = []
     while i > 0 and j > 0:
         if P[i, j] == 0:
             if sim[i - 1, j - 1] >= 0.45:
-                sheet["lines"][sung[i - 1]]["t"] = round(float(lines[j - 1]["start"]), 2)
-                sheet["lines"][sung[i - 1]]["e"] = round(float(lines[j - 1]["end"]), 2)
+                rows[sung[i - 1]]["t"] = round(float(lines[j - 1]["start"]), 2)
+                rows[sung[i - 1]]["e"] = round(float(lines[j - 1]["end"]), 2)
+                found.insert(0, sung[i - 1])
             i, j = i - 1, j - 1
         elif P[i, j] == 1:
             i -= 1
         else:
             j -= 1
-    # los renglones sin letra (partes, intro, solos) van cuando termina el renglón cantado anterior
-    last = 0.0
-    for ln in sheet["lines"]:
-        if "t" in ln:
-            last = ln.get("e", ln["t"])
-        else:
-            ln["t"] = round(last, 2)
+    if not found:
+        for ln in rows:
+            ln["t"] = 0.0
+        return
+    # cuánto dura un renglón: lo que tardan los cantados que van seguidos
+    steps = [rows[b]["t"] - rows[a]["t"] for a, b in zip(found, found[1:]) if b == a + 1]
+    each = float(np.clip(np.median(steps), 2, 15)) if steps else 4.0
+    for a, b in zip([-1, *found], [*found, len(rows)]):
+        t0 = rows[a]["t"] if a >= 0 else 0.0
+        _fill(rows[a + 1: b], t0, rows[a]["e"] if a >= 0 else 0.0, rows[b]["t"] if b < len(rows) else None, bars, end, each)
+
+
+def _fill(rows: list[dict], t0: float, done: float, nxt: float | None, bars: list[float], end: float,
+          each: float) -> None:
+    """Los renglones entre dos cantados. t0 y done: cuándo empieza y termina el de antes; nxt: cuándo empieza el que
+    sigue (None = no hay más). Una parte que se canta arranca en el compás de su primer renglón; un solo o un intro,
+    donde termina lo cantado."""
+    if not rows:
+        return
+    stop = nxt if nxt is not None else max(end, done)
+
+    def near(t: float) -> float:  # el compás más cercano; antes, si ese ya pisa el renglón que sigue
+        c = [x for x in bars if t0 < x <= stop + 0.05 and abs(x - t) < 3] if bars else []
+        return min(c, key=lambda x: abs(x - t)) if c else t
+
+    heads = [i for i, ln in enumerate(rows) if ln["kind"] == "section"]
+    body = [ln["kind"] not in ("section", "blank") for ln in rows]
+    cut, lead = len(rows), stop
+    if nxt is not None and heads:
+        h, own = heads[-1], sum(body[heads[-1]:])
+        if not own or SUNG.search(rows[h]["text"]):
+            before = [x for x in bars if t0 < x <= nxt - own * each + 0.05]
+            lead = before[-1] if before and before[-1] > nxt - own * each - 4 else nxt - own * each
+            cut, lead = h, min(nxt, max(lead, done if own else t0 + 0.05))
+    # lo de antes de esa parte se reparte según cuántos acordes trae cada renglón (contando los "x4")
+    size = [0.0] * len(rows)
+    for i, ln in enumerate(rows):
+        if body[i]:
+            times = re.search(r"(?i)x\s?(\d+)|(\d+)\s?x\b", ln["text"])
+            size[i] = max(1, len(ln.get("chords", []))) * min(8, max(1, int(next(filter(None, times.groups()))) if times else 1))
+    for x, y, lo, hi in ((0, cut, min(done, lead), lead), (cut, len(rows), lead, stop)):
+        total, at = sum(size[x:y]), 0.0
+        for i in range(x, y):
+            raw = lo + (hi - lo) * (at / total if total else 0)
+            rows[i]["t"] = raw if (x == cut and i == x) or raw <= 0 else near(raw)
+            at += size[i]
+    last = t0
+    for ln in rows:  # siempre hacia adelante: la pantalla los busca por orden
+        last = ln["t"] = round(min(stop, max(last, ln["t"])), 2)
+
+
+def stored_sheet(data: dict) -> dict | None:
+    """El cifrado que ya está en acordes.json, para volver a ubicarlo sin internet (está en el tono en que suena)."""
+    sh = data.get("sheet")
+    if not sh or not sh.get("lines"):
+        return None
+    return {"lines": [{k: v for k, v in ln.items() if k not in ("t", "e")} for ln in sh["lines"]],
+            "capo": sh.get("capo", 0), "shift": sh.get("shift", 0), "source": data.get("source"), "ours": True}
+
+
+def again(folder: Path, old: dict, lyrics: list[dict] | None = None) -> dict:
+    """Rehace un análisis viejo con la forma de medir de ahora: el mismo cifrado y sin internet."""
+    return analyze(folder, "", "", lyrics, stored_sheet(old), online=False, hint=float(old.get("bpm") or 0))
+
+
+def _add(xs: list[np.ndarray]) -> np.ndarray:
+    n = min(len(x) for x in xs)
+    return sum(x[:n] for x in xs)
 
 
 def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = None, sheet: dict | None = None,
-            online: bool = True) -> dict:
+            online: bool = True, hint: float = 0.0) -> dict:
+    """hint: el tempo que ya tenía el tema, si se está rehaciendo."""
     stems = folder / "stems"
     drums_p = stems / "drums.flac"
     band = [p for p in (stems / "bass.flac", stems / "other.flac") if p.exists()]
@@ -450,23 +626,22 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
         sheet = find_sheet(artist, track)
 
     # ---- pulso
-    if drums_p.exists():
-        env = onset_env(_mono(drums_p))
-    else:
-        env = onset_env(sum(_mono(p) for p in band))
-    bpm, beats = beats_of(env)
+    tracks = {p.stem: _mono(p) for p in band}
+    mix = _add(list(tracks.values()))
+    env = pulse_env(_mono(drums_p) if drums_p.exists() else None, mix)
+    bpm, beats = beats_of(env, hint)
     if len(beats) < 8:
         raise RuntimeError("No se encontró el pulso del tema")
 
     # ---- croma: el bajo pesa más en la fundamental; el resto, en la armonía
+    cents = tuning(list(tracks.values()))
     harm = None
     bass_c = None
-    for p in band:
-        x = _mono(p)
-        if p.stem == "bass":
-            bass_c = chroma(x, 40, 300)
+    for name, x in tracks.items():
+        if name == "bass":
+            bass_c = chroma(x, 40, 300, cents)
         else:
-            harm = chroma(x, 80, 2000)
+            harm = chroma(x, 80, 2000, cents)
     if harm is None:
         harm = bass_c
     n = min(len(harm), len(bass_c)) if bass_c is not None else len(harm)
@@ -477,7 +652,10 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
     # ---- qué acordes: los del cifrado (en su tono real) o una lista genérica
     shift, vocab, conf = 0, generic_vocab(), 0.0
     sheet_vocab = _sheet_vocab(sheet) if sheet else []
-    if len(sheet_vocab) >= 2:
+    if sheet and sheet.get("ours") and sheet_vocab:  # ya se comprobó cuando se bajó
+        vocab, shift = sheet_vocab, 0
+        path, conf = detect(F, vocab)
+    elif len(sheet_vocab) >= 2:
         best = None
         for s in range(12):
             v = [K.transpose(c, s) for c in sheet_vocab]
@@ -496,7 +674,7 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
         path, conf = detect(F, vocab)
 
     # ---- segmentos
-    total = float(len(env) * HOP / SR)
+    total = len(env) * DT
     segs: list[dict] = []
     quiet = energy < np.percentile(energy, 8) * 0.6
     for i, k in enumerate(path):
@@ -531,17 +709,18 @@ def analyze(folder: Path, artist: str, track: str, lyrics: list[dict] | None = N
     key_root, minor = estimate_key(feat.mean(0) - feat.mean(0).min())
     data: dict[str, Any] = {
         "version": VERSION, "bpm": real_bpm([float(b) for b in beats], bpm), "beats": [round(float(b), 3) for b in beats], "downbeat": downbeat,
-        "key": K.key_name(key_root, minor), "chords": segs, "confidence": round(conf, 3),
+        "key": K.key_name(key_root, minor), "cents": cents, "chords": segs, "confidence": round(conf, 3),
         "source": None, "sheet": None,
     }
     if sheet:
-        _place_sheet(sheet, lyrics or [], segs)
+        _place_sheet(sheet, lyrics or [], bars(data), segs[-1]["e"] if segs else total)
         # el cifrado se guarda en el tono en que SUENA (si estaba escrito con cejilla o en otro tono, se corrige)
         flats = K.uses_flats(key_root, minor)
         for ln in sheet["lines"]:
             for c in ln.get("chords", []):
                 c["n"] = K.transpose(c["n"], shift, flats)
-        data["sheet"] = {"lines": sheet["lines"], "capo": sheet.get("capo", 0), "shift": shift}
+        data["sheet"] = {"lines": sheet["lines"], "capo": sheet.get("capo", 0),
+                         "shift": sheet.get("shift", 0) if sheet.get("ours") else shift}
         data["source"] = sheet.get("source")
         if any("b" in s["n"][1:3] for s in segs) != flats:
             for s in segs:
@@ -554,3 +733,68 @@ def bars(data: dict) -> list[float]:
     """El comienzo de cada compás (para el metrónomo y la batería)."""
     b, d = data.get("beats") or [], data.get("downbeat", 0)
     return b[d::data.get("meter", 4)]
+
+
+# ================================================================ lo que corrigió el músico, al rehacer un análisis
+def move_edits(ed: dict, old: dict, new: dict) -> dict:
+    """Las correcciones guardadas sobre el análisis `old`, llevadas a `new`. Al medir mejor los tiempos se corren (los
+    acordes, hasta un pulso entero) y cada corrección tiene que seguir en el acorde y en el 1 donde la pusieron: lo que
+    el músico ya miró vale más que lo que diga el análisis, así que `new` también se acomoda a eso."""
+    ed = clean_edits(ed)
+    if not (ed and old.get("beats") and new.get("beats") and old.get("bpm") and new.get("bpm")):
+        return ed
+    out = dict(ed)
+
+    def votes(data: dict, beats: list[float], n: int) -> int:
+        """En qué lugar del compás (de n) cae, dentro de `beats`, el 1 de `data`."""
+        b = np.array(beats)
+        ones = data["beats"][data["downbeat"]:: data.get("meter", 4)]
+        return int(np.bincount([int(np.abs(b - t).argmin()) % n for t in ones], minlength=n).argmax()) if ones else 0
+
+    if {"meter", "shift", "pulse"} & set(ed):
+        before = apply_edits(old, ed)
+        new["downbeat"] = votes(old, new["beats"], 4)
+        out["pulse"] = min((0.5, 1, 2), key=lambda p: abs(np.log2(before["bpm"] / new["bpm"] / p)))
+        out.pop("shift", None)
+        now = apply_edits(new, out)  # sin correr el 1: se busca cuánto hay que correrlo para que caiga donde estaba
+        out["shift"] = votes(before, now["beats"], now.get("meter", 4)) - now["downbeat"]
+    if ed.get("at"):
+        was, beats = old.get("chords") or [], np.array(new["beats"])
+        name = lambda x: K.parse(x["n"]) or x["n"]  # noqa: E731
+        beat = 60 / max(40.0, float(new["bpm"]))
+        # cuánto se corrieron en este tema los acordes que siguen siendo los mismos
+        gaps = [min((b["t"] - a["t"] for b in new["chords"] if name(b) == name(a)), key=abs, default=99) for a in was]
+        lag = float(np.median([g for g in gaps if abs(g) < 1.5 * beat] or [0.0]))
+
+        def mine(x: dict) -> dict | None:  # el acorde viejo que corrige x: el mismo criterio que apply_edits
+            i = min(range(len(was)), key=lambda k: abs(was[k]["t"] - x["t"]), default=-1)
+            if i >= 0 and abs(was[i]["t"] - x["t"]) > 0.35:
+                return next((w for w in was if w["t"] <= x["t"] < w["e"]), None)
+            return was[i] if i >= 0 else None
+
+        def here(w: dict) -> dict | None:
+            same = [b for b in new["chords"] if name(b) == name(w) and abs(b["t"] - w["t"] - lag) < 1.25 * beat]
+            return min(same, key=lambda b: abs(b["t"] - w["t"] - lag), default=None)
+
+        olds = [(x, w) for x in ed["at"] if (w := mine(x))]
+        for _, w in olds:
+            if not here(w):  # el análisis nuevo ya no ve ese acorde: se vuelve a poner donde estaba
+                i = int(np.abs(beats - w["t"] - lag).argmin())
+                j = max(i + 1, int(np.abs(beats - w["e"] - lag).argmin()))
+                a, b = round(float(beats[i]), 2), round(float(beats[j]) if j < len(beats) else beats[i] + beat, 2)
+                cut = [{**c, "e": min(c["e"], a)} for c in new["chords"] if c["t"] < a]
+                rest = [{**c, "t": max(c["t"], b)} for c in new["chords"] if c["e"] > b]
+                new["chords"] = [*cut, {"t": a, "e": b, "n": w["n"]}, *rest]
+        out["at"] = [{"t": h["t"], "n": x["n"]} for x, w in olds if (h := here(w))]
+    return clean_edits(out)
+
+
+def move_loops(loops: list[dict], old: dict, new: dict) -> list[dict]:
+    """Las partes guardadas para repetir se marcaron sobre un pulso: siguen sobre ese mismo pulso."""
+    was, now = np.array(old.get("beats") or [0.0]), np.array(new.get("beats") or [0.0])  # sin pulso no se mueve nada
+
+    def move(t: float) -> float:
+        near = float(now[np.abs(now - t).argmin()])
+        return round(near, 2) if np.abs(was - t).min() < 0.02 and abs(near - t) < 0.12 else t
+
+    return [{**x, "a": move(float(x["a"])), "b": move(float(x["b"]))} for x in loops]

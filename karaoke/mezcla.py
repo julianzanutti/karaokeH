@@ -23,34 +23,44 @@ FORMATS = {"mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "256k", "-f", "mp3"]),
 
 
 def which(stems: list[str]) -> list[str]:
-    """Las pistas que suenan juntas (la voz entera sobra si están la principal y los coros)."""
-    voice = ["lead", "backing"] if {"lead", "backing"} <= set(stems) else ["vocals"]
-    band = ["drums", "bass", "other"] if "drums" in stems else ["instrumental"]
-    return [s for s in voice + band if s in stems]
+    """Las pistas que suenan juntas (la voz entera sobra si están la principal y los coros). Puede faltar alguna: las que
+    van en silencio no se pasan a otro tono."""
+    have = set(stems)
+    voice = ["vocals"] if "vocals" in have and not {"lead", "backing"} <= have else ["lead", "backing"]
+    band = ["drums", "bass", "other"] if {"drums", "bass", "other"} & have else ["instrumental"]
+    return [s for s in voice + band if s in have]
 
 
-def label(mix: dict[str, float], key: int, tempo: float) -> str:
+def audible(stems: list[str], mix: dict[str, Any]) -> dict[str, float]:
+    """Las pistas que se escuchan con esas perillas y el volumen de cada una."""
+    out = {s: max(0.0, min(1.5, float(mix.get(KNOB[s], 1)))) for s in which(stems)}
+    out = {s: g for s, g in out.items() if g > 0.005}
+    if not out:
+        raise RuntimeError("Está todo en silencio: subí alguna perilla de la mezcla")
+    return out
+
+
+def label(mix: dict[str, float], key: int, tempo: float, cents: int = 0) -> str:
     """Lo que se cambió, para el nombre del archivo."""
     out = [f"sin {n}" for k, n in (("guide", "voz"), ("drums", "batería"), ("bass", "bajo"), ("other", "guitarras y teclados"))
            if mix.get(k, 1) < 0.02]
     if key:
         out.append(f"tono {key:+d}")
+    if cents:
+        out.append(f"afinación {cents:+d}")
     if tempo != 1:
         out.append(f"{round(tempo * 100)} %")
     return ", ".join(out)
 
 
 def export(folder: Path, out_root: Path, artist: str, track: str, mix: dict[str, Any], key: int, tempo: float,
-           fmt: str = "mp3") -> Path:
+           fmt: str = "mp3", cents: int = 0) -> Path:
     """folder: donde están las pistas en ese tono y velocidad."""
     files = {p.stem: p for p in folder.glob("*.flac")}
-    use = [(files[s], max(0.0, min(1.5, float(mix.get(KNOB[s], 1))))) for s in which(list(files))]
-    use = [(p, g) for p, g in use if g > 0.005]
-    if not use:
-        raise RuntimeError("Está todo en silencio: subí alguna perilla de la mezcla")
+    use = [(files[s], g) for s, g in audible(list(files), mix).items()]
     ext, codec = FORMATS[fmt]
     out_root.mkdir(parents=True, exist_ok=True)
-    extra = label(mix, key, tempo)
+    extra = label(mix, key, tempo, cents)
     title = f"{artist} - {track}" if artist else track
     out = out_root / (safe_name(title) + (f" ({extra})" if extra else "") + "." + ext)
     tmp = out.with_suffix(".tmp")

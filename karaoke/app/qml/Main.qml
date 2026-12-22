@@ -14,7 +14,7 @@ Window {
     Binding { target: Theme; property: "lite"; value: !!app.prefsMap.lite_mode }
     Binding { target: Theme; property: "calm"; value: app.prefsMap.animations === "reduced" }
 
-    readonly property var tabs: [["Songs", "Temas"], ["Add", "Agregar"], ["Queue", "Cola"], ["Ranking", "Ranking"], ["Players", "Jugadores"], ["Settings", "Ajustes"]]
+    readonly property var tabs: [["Songs", "Temas"], ["Add", "Agregar"], ["Queue", "Cola"], ...(app.appMode === "ensayo" ? [["Listas", "Listas"]] : []), ["Ranking", "Ranking"], ["Players", "Jugadores"], ["Settings", "Ajustes"]]
     property string page: "Songs"
     property var history: []
     property int lastSong: -1
@@ -22,8 +22,12 @@ Window {
     readonly property bool onStage: app.stageObj.active
     readonly property bool top: tabs.some(t => t[0] === page)
 
+    onOnStageChanged: if (onStage) for (const d of [...layer.children]) if (d.done) d.done(undefined) // empieza un tema: nada tapando la letra
+
     // ---------------------------------------------------------------- ir de una pantalla a otra
     function go(name, params, replace) {
+        const it = loader.item
+        if (it && it.dirty) { ask("¿Salir sin guardar?", "Los cambios de la letra se pierden.", "Salir", true, () => { it.dirty = false; go(name, params, replace) }); return }
         if (loader.item && loader.item.closed) loader.item.closed()
         if (!replace && loader.item && page !== name && !tabs.some(t => t[0] === name)) history = history.concat([[page, loader.item.params]])
         else if (tabs.some(t => t[0] === name)) history = []
@@ -58,8 +62,9 @@ Window {
     property var procBox: null
     function openProc() { if (!procBox) { procBox = dialog("ProcQueue"); if (procBox) procBox.Component.destruction.connect(() => ui.procBox = null) } }
     function sing(sid) {
-        const s = app.songs.rowOf(sid) >= 0
-        if (s) go("Lobby", { sid: sid })
+        const s = app.songInfo(sid) // no importa si el filtro puesto en Temas lo esconde
+        if (s && s.ready) go("Lobby", { sid: sid })
+        else app.toast("Todavía se está preparando")
     }
 
     // ---------------------------------------------------------------- teclado y mando: todo pasa por acá
@@ -75,7 +80,9 @@ Window {
     }
     Connections {
         target: app
-        function onAction(a) { Nav.pad = true; if (Nav.keys) Nav.keys.forceActiveFocus(); ui.act(a) }
+        function onAction(a) {
+            if (ui.visibility === Window.Minimized || Qt.application.state !== Qt.ApplicationActive && !ui.onStage) return // el mando se está usando en otra cosa
+            Nav.pad = true; if (Nav.keys) Nav.keys.forceActiveFocus(); ui.act(a) }
         function onToasted(t) { toasts.add(t) }
     }
     readonly property var keymap: ({ [Qt.Key_Up]: "up", [Qt.Key_Down]: "down", [Qt.Key_Left]: "left", [Qt.Key_Right]: "right",
@@ -218,7 +225,7 @@ Window {
         }
 
         StageView { id: stageView; anchors.fill: parent; visible: ui.onStage }
-        Item { id: layer; anchors.fill: parent } // ventanas
+        Item { id: layer; anchors.fill: parent; onChildrenChanged: app.setDialogs(children.length > 0) } // ventanas
 
         // ------------------------------------------------------------ avisos
         Column {

@@ -1,0 +1,179 @@
+# Arma KaraokeH para Linux, la prueba y, si es una versión publicada, le suma KaraokeH-Linux.tar.gz.
+# También corre al subir a una rama linux-* y a mano (Actions → Linux → Run workflow): ahí solo arma y prueba.
+name: Linux
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: ["linux-*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión publicada a la que sumarle el paquete (vacío = solo armar y probar)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04   # la más vieja que sirve (ver armar_linux.sh). Si GitHub la saca: ubuntu-latest + container ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      CASA: /tmp/casa   # una carpeta personal vacía, como la de alguien que instala por primera vez
+      APP: /tmp/casa/.local/lib/karaokeh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
+
+      # rehacer el paquete de una versión ya publicada: el código es el suyo, las pruebas son las de ahora
+      - name: Pruebas al día
+        if: ${{ inputs.version }}
+        run: git fetch --depth 1 origin main && git checkout FETCH_HEAD -- tests
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Paquetes del sistema
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $(bash instalador/linux/paquetes.sh | sed 's/^sudo apt install //') \
+            xvfb imagemagick desktop-file-utils fonts-roboto-unhinted fonts-dejavu-core
+
+      - name: Armar
+        run: bash instalador/linux/armar_linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KaraokeH-Linux
+          path: instalador/salida/KaraokeH-Linux.tar.gz
+          compression-level: 0
+          retention-days: 14
+
+      # las versiones que se eligieron: guardadas en instalador/linux/candados/, el paquete sale siempre igual
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candados
+          path: instalador/armado/linux/todo-*.lock
+
+      - name: Instalar en una carpeta personal vacía
+        run: |
+          export HOME=$CASA
+          mkdir -p $CASA /tmp/bajado
+          tar -xzf instalador/salida/KaraokeH-Linux.tar.gz -C /tmp/bajado
+          bash /tmp/bajado/KaraokeH/instalar.sh
+          desktop-file-validate $CASA/.local/share/applications/karaokeh.desktop
+          test -z "$(bash $APP/paquetes.sh --faltan)"
+
+      - name: Primera vez (PyTorch para el procesador, sin los modelos)
+        run: |
+          export HOME=$CASA
+          cd $APP
+          runtime/bin/python3 -m karaoke.preparar --sin-ventana --sin-modelos | uniq | tail -20
+          cat ia/pc.json; echo
+          runtime/bin/python3 -c "import torch; print('torch', torch.__version__, torch.__file__)"
+
+      - name: ffmpeg trae lo que hace falta
+        run: |
+          FF=$($APP/runtime/bin/python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+          $FF -hide_banner -version | head -1
+          $FF -hide_banner -filters | grep -E " rubberband " || echo "::warning::el ffmpeg de imageio no tiene rubberband (tono y velocidad)"
+
+      - name: Pruebas
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          export HOME=$CASA
+          cp $APP/karaoke/app/bin/libkmotor.so karaoke/app/bin/
+          mkdir -p karaoke/app/qml/fonts
+          cp $APP/karaoke/app/qml/fonts/* karaoke/app/qml/fonts/
+          uv pip install --python $APP/runtime/bin/python3 --break-system-packages pytest
+          $APP/runtime/bin/python3 -m pytest -q tests -p no:cacheprovider
+
+      - name: Abrir la app de verdad, y actualizarla
+        run: |
+          export HOME=$CASA
+          bash instalador/linux/probar.sh /tmp/capturas $PWD/instalador/salida/KaraokeH-Linux.tar.gz
+
+      - name: Capturas de pantalla
+        run: |
+          export HOME=$CASA QT_QPA_PLATFORM=offscreen
+          sacar() { xvfb-run -a -s "-screen 0 1920x1080x24" $APP/runtime/bin/python3 medicion/banco.py /tmp/capturas medicion/guion_capturas.py 2>&1 | grep -v "^INFO" | tail -40; }
+          sacar
+          ls /tmp/capturas/1-*.png || { export QT_QUICK_BACKEND=software; sacar; }   # sin OpenGL, dibujado a mano
+          ls /tmp/capturas/1-*.png
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: capturas-linux
+          path: /tmp/capturas
+
+      - name: Desinstalar no toca los temas
+        run: |
+          export HOME=$CASA
+          bash $APP/desinstalar.sh < /dev/null
+          test ! -e $APP
+          test -d $CASA/.local/share/KaraokeH/library
+
+      - name: Sumarlo a la versión publicada
+        if: github.event.release.tag_name || inputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name || format('v{0}', inputs.version) }}" instalador/salida/KaraokeH-Linux.tar.gz --clobber
+
+  # Lo mismo en sistemas pelados: ahí se ve si los paquetes que pide paquetes.sh (y LEEME.txt) son los que hacen falta.
+  # Que falle uno no frena la publicación: avisa que hay que corregir su lista.
+  distribuciones:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        imagen: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "fedora:latest", "archlinux:latest"]
+    container: ${{ matrix.imagen }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Lo que usan las acciones de GitHub
+        run: command -v tar && command -v gzip || dnf -y -q install tar gzip
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: KaraokeH-Linux
+          path: /tmp/bajado
+
+      - name: Los paquetes que pide, y nada más
+        run: |
+          pedido=$(bash instalador/linux/paquetes.sh | sed 's/^sudo //')
+          echo "$pedido"
+          case $pedido in
+            apt*) export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q ${pedido#apt install } ;;
+            dnf*) dnf -y -q install ${pedido#dnf install } ;;
+            pacman*) pacman -Syu --noconfirm --needed ${pedido#pacman -S --needed } ;;
+          esac
+          tar -xzf /tmp/bajado/KaraokeH-Linux.tar.gz -C /tmp/bajado
+          faltan=$(bash /tmp/bajado/KaraokeH/app/paquetes.sh --faltan)
+          test -z "$faltan" || { echo "::error::Faltan: $faltan"; exit 1; }
+
+      - name: Instalar y abrir
+        run: |
+          case $(bash instalador/linux/paquetes.sh) in
+            *apt*) apt-get install -y -q xvfb ;;
+            *dnf*) dnf -y -q install xorg-x11-server-Xvfb ;;
+            *pacman*) pacman -S --noconfirm --needed xorg-server-xvfb ;;
+          esac
+          bash /tmp/bajado/KaraokeH/instalar.sh
+          (cd ~/.local/lib/karaokeh && runtime/bin/python3 -m karaoke.preparar --sin-ventana --sin-modelos | uniq | tail -5)
+          bash instalador/linux/probar.sh /tmp/capturas

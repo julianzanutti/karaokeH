@@ -9,9 +9,10 @@ Page {
     property var chosen: ({})
     property string state_: ""
     property var added: ({})
+    readonly property var prep: app.preparing // una sola lectura por aviso de avance, no una por renglón
     hints: [["ok", "Elegir"], ["x", "Escribir"], ["lb", ""], ["rb", "Cambiar pestaña"]]
     function opened() { app.call("POST", "/api/warm", {}, () => {}); if (params.query) { q.text = params.query; search() } Nav.focus(params.query ? q : q, true) }
-    function letter(c) { if (tab === "yt") { Nav.focus(q, true); q.text += c } }
+    function letter(c) { if (tab === "yt") { Nav.focus(q, true); q.append(c) } }
     function input(a) { if (a === "x") { const f = tab === "many" ? many : q; if (Nav.pad) ui.keyboard(f); else Nav.focus(f); return true } return false }
     function search() {
         const t = q.text.trim()
@@ -29,7 +30,7 @@ Page {
     }
     function add(x) {
         const a = Object.assign({}, added); a[x.youtube_id] = true; added = a
-        app.call("POST", "/api/songs", { input: x.url, title: x.title, thumbnail: x.thumbnail }, (r, e) => { if (!e) { app.sfx("great"); ui.lastSong = r.song.id; app.toast(r.created ? "Preparándose: en segundos se puede cantar" : "Ese tema ya estaba") } })
+        app.call("POST", "/api/songs", { input: x.url, title: x.title, thumbnail: x.thumbnail }, (r, e) => { if (!e) { app.sfx("great"); ui.lastSong = r.song.id; app.toast(r.created ? "Preparándose: en segundos se puede cantar" : "Ese tema ya estaba") } else if (p) { const b = Object.assign({}, p.added); delete b[x.youtube_id]; p.added = b } })
     }
     FileDialog { id: files; title: "Elegí tus temas"; fileMode: FileDialog.OpenFiles; nameFilters: ["Música y videos (*.mp3 *.m4a *.wav *.flac *.ogg *.opus *.aac *.wma *.mp4 *.mov *.webm *.mkv *.avi *.m4v)"]; onAccepted: app.importFiles(selectedFiles) }
 
@@ -40,7 +41,7 @@ Page {
         Row { spacing: Theme.px(14)
             Btn { text: "YouTube"; on: p.tab === "yt"; onActivated: p.tab = "yt" }
             Btn { text: "Varios a la vez"; on: p.tab === "many"; onActivated: p.tab = "many" }
-            Btn { text: Theme.win ? "Archivos de la PC" : "Archivos de la Mac"; icon: 0xE8B7; onActivated: files.open() } }
+            Btn { text: "Archivos de la " + Theme.pc; icon: 0xE8B7; onActivated: files.open() } }
         Row { visible: p.tab === "yt"; spacing: Theme.px(16)
             Field { id: q; preferred: true; width: Theme.px(1020); icon: 0xE721; hint: "Artista y tema, o pegá un link de YouTube (video o lista)"; onAccepted: p.search() }
             Btn { text: "Buscar"; primary: true; height: Theme.px(68); onActivated: p.search() } }
@@ -77,7 +78,7 @@ Page {
         width: Theme.px(1240); spacing: Theme.px(14)
         T { text: p.list ? p.list.title + " · " + p.list.items.length + " temas" : ""; title: true; size: 34; width: parent.width }
         Row { spacing: Theme.px(14)
-            Btn { text: "Agregar los elegidos (" + Object.values(p.chosen).filter(x => x).length + ")"; primary: true; onActivated: { const items = p.list.items.filter((_, i) => p.chosen[i]).map(x => x.url); if (items.length) app.call("POST", "/api/songs/batch", { items: items }, (_, e) => { if (!e) { app.sfx("great"); app.toast("Agregando " + items.length + " temas"); p.list = null } }) } }
+            Btn { text: "Agregar los elegidos (" + Object.values(p.chosen).filter(x => x).length + ")"; primary: true; onActivated: { const items = p.list.items.filter((_, i) => p.chosen[i]).map(x => x.url); if (items.length) app.call("POST", "/api/songs/batch", { items: items }, (r, e) => { if (!e) { app.sfx("great"); app.toast("Agregando " + (r.accepted || 0) + (r.accepted === 1 ? " tema" : " temas") + (r.left_out ? " (quedaron afuera " + r.left_out + ": agregalos después)" : "")); p.list = null } }) } }
             Btn { text: "Ninguno / todos"; onActivated: { const all = Object.values(p.chosen).every(x => x), c = {}; p.list.items.forEach((_, i) => c[i] = !all); p.chosen = c } } }
         ListView { id: plist; width: parent.width; height: parent.height - Theme.px(150); clip: true; spacing: Theme.px(8); cacheBuffer: 2000; model: p.list ? p.list.items : []
             delegate: Focusable { id: li; required property var modelData; required property int index; width: plist.width; height: Theme.px(70); onActivated: { app.sfx("toggle"); const c = Object.assign({}, p.chosen); c[index] = !c[index]; p.chosen = c }
@@ -92,7 +93,7 @@ Page {
         anchors { left: top.left; top: top.bottom; topMargin: Theme.px(24) }
         width: Theme.px(1240); spacing: Theme.px(20)
         Field { id: many; multi: true; max: 10000; width: parent.width; height: Theme.px(430); hint: "Un tema por renglón: «artista - tema» o el link.\nDe cada búsqueda se toma el primer resultado." }
-        Btn { text: "Agregar todos"; primary: true; onActivated: { const items = many.text.split("\n").map(x => x.trim()).filter(x => x); if (!items.length) { app.sfx("error"); return } app.call("POST", "/api/songs/batch", { items: items }, (_, e) => { if (!e) { many.text = ""; app.sfx("great"); app.toast("Buscando y agregando " + items.length + " temas") } }) } }
+        Btn { text: "Agregar todos"; primary: true; onActivated: { const items = many.text.split("\n").map(x => x.trim()).filter(x => x); if (!items.length) { app.sfx("error"); return } app.call("POST", "/api/songs/batch", { items: items }, (r, e) => { if (!e) { many.text = ""; app.sfx("great"); app.toast("Buscando y agregando " + (r.accepted || 0) + (r.accepted === 1 ? " tema" : " temas") + (r.left_out ? " (quedaron afuera " + r.left_out + ")" : "")) } }) } }
     }
 
     // ---- en camino
@@ -101,15 +102,15 @@ Page {
         width: Theme.px(500); radius: Theme.px(26); color: Theme.panel
         T { id: pt; x: Theme.px(28); y: Theme.px(24); text: "Preparándose"; title: true; size: 32 }
         Btn { anchors { right: parent.right; rightMargin: Theme.px(20); verticalCenter: pt.verticalCenter } size: 19; icon: 0xE8FD; text: "Ver la cola (F4)"; visible: app.procView.busy; onActivated: ui.openProc() }
-        T { visible: !app.preparing.length; anchors { left: pt.left; top: pt.bottom; topMargin: Theme.px(14) } width: parent.width - Theme.px(56); wrapMode: Text.Wrap; size: 23; color: Theme.soft; text: "Nada por ahora. Cada tema nuevo se puede cantar a los pocos segundos: lo que falta se termina mientras cantás." }
+        T { visible: !p.prep.length; anchors { left: pt.left; top: pt.bottom; topMargin: Theme.px(14) } width: parent.width - Theme.px(56); wrapMode: Text.Wrap; size: 23; color: Theme.soft; text: "Nada por ahora. Cada tema nuevo se puede cantar a los pocos segundos: lo que falta se termina mientras cantás." }
         ListView {
             id: pl
             anchors { top: pt.bottom; topMargin: Theme.px(16); left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.px(18) }
-            clip: true; spacing: Theme.px(10); model: app.preparing.length
+            clip: true; spacing: Theme.px(10); model: p.prep.length
             delegate: Focusable {
                 id: pr
                 required property int index
-                readonly property var s: app.preparing[index] || ({ title: "", stage: "", progress: 0, status: "", cover: "", sid: 0, ready: false, error: "" })
+                readonly property var s: p.prep[index] || ({ title: "", stage: "", progress: 0, status: "", cover: "", sid: 0, ready: false, error: "" })
                 width: pl.width; height: Theme.px(104)
                 onActivated: if (s.ready) ui.sing(s.sid); else ui.songMenu(s.sid)
                 Rectangle { anchors.fill: parent; radius: Theme.px(16); color: pr.focused ? "#40ffffff" : "transparent" }

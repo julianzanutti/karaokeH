@@ -5,7 +5,7 @@ import { $, api, esc, connectRoom } from "./common.js";
 
 const qs = new URLSearchParams(location.search);
 let me = null;
-let ctx = null, an = null, buf = null, timer = 0, wake = null, stream = null, muted = false, sending = false;
+let ctx = null, an = null, buf = null, timer = 0, wake = null, stream = null, track = null, muted = false, sending = false;
 
 function status(t) {
   $("#status").textContent = t;
@@ -47,7 +47,13 @@ async function start() {
     status(e.name === "NotAllowedError" ? "No diste permiso para usar el micrófono" : "No se pudo abrir el micrófono");
     return;
   }
+  ctx?.close().catch(() => {});
+  sending = false;
+  track = stream.getAudioTracks()[0];
+  track.onended = () => { ready(); status("El celular cortó el micrófono: activalo de nuevo"); };
+  track.onmute = track.onunmute = () => audioStatus();
   ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.onstatechange = () => audioStatus();
   await ctx.resume();
   const src = ctx.createMediaStreamSource(stream);
   an = ctx.createAnalyser();
@@ -90,11 +96,17 @@ function setMuted(m) {
 }
 
 function audioStatus() {
-  if (!an) return;
+  if (!an || !$("#aud")) return;
   if (!sending) {
     $("#aud").textContent = "⚠️ Tu voz no está llegando";
     $("#aud").className = "aud off";
     return status("Este navegador no pudo mandar el sonido. Recargá la página o probá con Chrome.");
+  }
+  const live = ctx.state === "running" && track?.readyState === "live";
+  if (!live && !muted) { // una llamada o la pantalla bloqueada cortan el micrófono del celular
+    $("#aud").textContent = "⚠️ El celular cortó el micrófono";
+    $("#aud").className = "aud off";
+    return status("Tocá la pantalla para seguir cantando");
   }
   const ok = room.open();
   $("#aud").textContent = muted ? "🔇 Silenciado" : ok ? "🔊 Tu voz sale por los parlantes" : "⏳ Reconectando…";
@@ -157,7 +169,10 @@ function showLine(ln) {
   el.className = `line on ${ln.mine ? "mine" : "other"}`;
 }
 
+const wakeUp = async () => { if (ctx && ctx.state !== "running" && ctx.state !== "closed") { try { await ctx.resume(); } catch {} audioStatus(); } };
+document.addEventListener("pointerdown", wakeUp);
 document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible") await wakeUp();
   if (document.visibilityState === "visible" && an && (!wake || wake.released)) {
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
   }

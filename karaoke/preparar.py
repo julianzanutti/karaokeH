@@ -1,8 +1,10 @@
 """La primera vez (y después de algunas actualizaciones): baja las librerías que le tocan a esta PC, comprueba la placa
-de video y deja listos los modelos de IA. Lo abre KaraokeH.exe en la versión instalada.
+de video y deja listos los modelos de IA. Lo abre KaraokeH.exe (o karaokeh, en Linux) en la versión instalada.
 
-Corre antes de que haya nada instalado: solo usa lo que trae Python. Si se corta, sigue desde donde quedó.
-python -m karaoke.preparar [--sin-ventana | --modelos voz letra ...]
+En Windows corre antes de que haya nada instalado: solo usa lo que trae Python. Si se corta, sigue desde donde quedó.
+En Linux el paquete ya trae todas las librerías menos PyTorch, que con CUDA no entra en lo que deja subir GitHub: acá se
+baja solo eso, a la carpeta ia/, con las versiones y las huellas que fijó el armado (torch-cu128.lock...).
+python -m karaoke.preparar [--sin-ventana [--sin-modelos] | --modelos voz letra ...]
 """
 from __future__ import annotations
 
@@ -18,18 +20,22 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .actualizar import UV
 from .config import ROOT, home, settings
 
 RUNTIME = ROOT / "runtime"
 PY = RUNTIME / ("python.exe" if sys.platform == "win32" else "bin/python3")
 LOCK = ROOT / "requisitos.lock"
-DONE = RUNTIME / "listo.lock"  # copia de LOCK al terminar: KaraokeH.exe los compara para saber si falta preparar
-PC = RUNTIME / "pc.json"
+IA = ROOT / "ia"  # Linux: PyTorch va aparte del resto, así una versión nueva de la app no lo vuelve a bajar
+# copia de LOCK al terminar: KaraokeH.exe los compara para saber si falta preparar
+DONE = (IA if sys.platform == "linux" else RUNTIME) / "listo.lock"
+PC = DONE.with_name("pc.json")  # al lado: en Linux runtime/ es otro en cada versión
 LOG = home() / "preparar.log"
 TORCH = "2.11.0"
 INDEX = "https://download.pytorch.org/whl/"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 Say = Callable[[float | None, str], None]  # (avance de 0 a 1 o None, texto)
+_running: list[subprocess.Popen] = []  # lo que está bajando: se corta si se cierra la ventana
 
 GPU_TEST = """
 import torch
@@ -91,11 +97,13 @@ def choose(gpu: dict | None) -> str:
     """Qué PyTorch le toca: cu128 (GTX 16 y RTX), cu126 (GTX 900 y 1000) o cpu."""
     if not gpu:
         return "cpu"
-    if number(gpu["driver"]) < 528:
+    linux = sys.platform == "linux"
+    if number(gpu["driver"]) < (525 if linux else 528):  # lo mínimo que pide CUDA 12 en cada sistema
         if 0 < gpu["cap"] < 5:
             return "cpu"  # placa muy vieja: no hay driver que la salve
+        where = ("el administrador de controladores de tu Linux" if linux else "nvidia.com/drivers o la app de NVIDIA")
         raise Trouble(f"El driver de la placa {gpu['name']} es viejo ({gpu['driver']}).\nActualizalo desde "
-                      "nvidia.com/drivers o la app de NVIDIA, y después tocá Reintentar.")
+                      f"{where}, y después tocá Reintentar.")
     if gpu["cap"] >= 7:
         return "cu128"
     return "cu126" if gpu["cap"] >= 5 else "cpu"
@@ -104,11 +112,12 @@ def choose(gpu: dict | None) -> str:
 # ---------------------------------------------------------------- librerías
 def uv(args: list[str], say: Say, text: str, gb: float) -> None:
     """Corre uv mostrando el avance aproximado, por lo que se va ocupando en el disco."""
-    cmd = [str(ROOT / "uv.exe"), "pip", "install", "--python", str(PY), "--break-system-packages", *args]
+    cmd = [str(UV), "pip", "install", "--python", str(PY), "--break-system-packages", *args]
     before = shutil.disk_usage(ROOT).free
     out: list[str] = []
     p = subprocess.Popen(cmd, env=env(), cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+    _running.append(p)
     reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
     reader.start()
     best = 0.0
@@ -128,8 +137,17 @@ def uv(args: list[str], say: Say, text: str, gb: float) -> None:
 
 
 def torch_install(variant: str, say: Say) -> None:
-    uv(["--no-deps", "--index-url", INDEX + variant, f"torch=={TORCH}+{variant}"], say,
-       "Bajando el motor de IA" + (" para tu placa de video" if variant != "cpu" else ""), 0.7 if variant == "cpu" else 4.4)
+    text = "Bajando el motor de IA" + (" para tu placa de video" if variant != "cpu" else "")
+    if sys.platform == "linux":  # ahí las librerías de NVIDIA son paquetes aparte: el candado de cada placa los trae a todos
+        new = IA.with_name("ia.nueva")
+        shutil.rmtree(new, ignore_errors=True)
+        uv(["--no-deps", "--require-hashes", "--torch-backend", variant, "--target", str(new), "-r",
+            str(ROOT / f"torch-{variant}.lock")], say, text, 0.8 if variant == "cpu" else 6.8)
+        shutil.rmtree(IA, ignore_errors=True)
+        new.replace(IA)
+        return
+    uv(["--no-deps", "--index-url", INDEX + variant, f"torch=={TORCH}+{variant}"], say, text,
+       0.7 if variant == "cpu" else 4.4)
 
 
 def gpu_works() -> tuple[str, float] | None:
@@ -151,8 +169,10 @@ def libraries(say: Say) -> None:
     need = 9 if variant != "cpu" else 5
     if not DONE.exists() and not (RUNTIME / "Lib/site-packages/torch").exists() \
             and shutil.disk_usage(ROOT).free < need * 2**30:
-        raise Trouble(f"Hacen falta {need} GB libres en el disco {ROOT.drive} Hacé lugar y tocá Reintentar.")
-    uv(["--require-hashes", "-r", str(LOCK)], say, "Bajando las librerías", 1.4)
+        raise Trouble(f"Hacen falta {need} GB libres en el disco {ROOT.drive or 'de tu carpeta personal.'} "
+                      "Hacé lugar y tocá Reintentar.")
+    if sys.platform != "linux":
+        uv(["--require-hashes", "-r", str(LOCK)], say, "Bajando las librerías", 1.4)
     torch_install(variant, say)
     vram = 0.0
     if variant != "cpu":
@@ -204,10 +224,12 @@ def models(say: Say) -> None:
     if not todo:
         return
     if shutil.disk_usage(settings.models_dir).free < 4 * 2**30:
-        raise Trouble(f"Hacen falta 4 GB libres en el disco {settings.models_dir.drive} para los modelos de IA.")
+        raise Trouble(f"Hacen falta 4 GB libres en el disco {settings.models_dir.drive or 'de tu carpeta personal'} "
+                      "para los modelos de IA.")
     p = subprocess.Popen([str(PY), "-m", "karaoke.preparar", "--modelos", *todo], env=env(), cwd=str(ROOT),
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                          creationflags=NO_WINDOW)
+    _running.append(p)
     for line in p.stdout:
         if line.startswith("@"):
             part, text = line[1:].rstrip().split("|", 1)
@@ -237,11 +259,12 @@ def fetch_models(names: list[str]) -> None:
 
 
 # ---------------------------------------------------------------- la ventana
-def guarded(say: Say) -> str:
+def guarded(say: Say, with_models: bool = True) -> str:
     """Corre todo y devuelve el problema en palabras, o ''."""
     try:
         libraries(say)
-        models(say)
+        if with_models:
+            models(say)
         return ""
     except Trouble as e:
         log(f"PROBLEMA: {e}")
@@ -337,6 +360,87 @@ def window() -> int:
     return state["code"]
 
 
+def window_qt() -> int:
+    """La misma ventana en Linux: ahí Qt ya viene en el paquete, y el Tk del Python portátil dibuja letras de los años 90."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget
+
+    state: dict = {"p": None, "text": "", "end": None, "code": 1}
+
+    class Window(QWidget):
+        def closeEvent(self, e) -> None:  # noqa: N802 - así lo llama Qt
+            if state["end"] is None and QMessageBox.question(
+                    self, "KaraokeH", "Todavía falta para poder cantar.\n\n¿Cerrar igual? La próxima vez sigue desde "
+                    "donde quedó.") != QMessageBox.StandardButton.Yes:
+                e.ignore()
+
+    qt = QApplication(sys.argv[:1])
+    qt.setApplicationName("KaraokeH")
+    qt.setDesktopFileName("karaokeh")
+    qt.setWindowIcon(QIcon(str(Path(__file__).parent / "app/bin/karaokeh.ico")))
+    w = Window()
+    w.setWindowTitle("Preparando KaraokeH")
+    w.setFixedSize(640, 340)
+    w.setStyleSheet("QWidget { background: #0b0711; color: white } QProgressBar { background: #241a33; border: 0 }"
+                    "QProgressBar::chunk { background: #ff3d7f }"
+                    "QPushButton { background: #ff3d7f; border: 0; padding: 8px 20px }")
+    box = QVBoxLayout(w)
+    box.setContentsMargins(40, 28, 40, 24)
+    box.setSpacing(12)
+
+    def label(text: str, size: int, color: str = "white", bold: bool = False) -> QLabel:
+        t = QLabel(text)
+        t.setWordWrap(True)
+        t.setFont(QFont(t.font().family(), size, QFont.Weight.Bold if bold else QFont.Weight.Normal))
+        t.setStyleSheet(f"color: {color}")
+        box.addWidget(t)
+        return t
+
+    label("Preparando KaraokeH", 20, bold=True)
+    label("Esto se baja una sola vez y puede tardar un rato largo, según tu internet. Podés seguir usando la PC.", 10,
+          "#b9aecb")
+    box.addSpacing(10)
+    what = label("", 12)
+    bar = QProgressBar()
+    bar.setTextVisible(False)
+    bar.setFixedHeight(12)
+    box.addWidget(bar)
+    box.addStretch()
+    retry = QPushButton("Reintentar")
+    box.addWidget(retry)
+
+    def say(p: float | None, text: str) -> None:
+        state["p"], state["text"] = p, text
+
+    def start() -> None:
+        state.update(p=None, text="Empezando…", end=None)
+        threading.Thread(target=lambda: state.update(end=guarded(say)), daemon=True).start()
+
+    def tick() -> None:
+        end, p = state["end"], state["p"]
+        if end == "":
+            state["code"] = 0
+            qt.quit()
+            return
+        retry.setVisible(bool(end))
+        bar.setVisible(not end)
+        bar.setRange(0, 0 if p is None else 1000)  # sin avance conocido: la barra va y viene
+        bar.setValue(int((p or 0) * 1000))
+        what.setText(end or state["text"] + (f"  {p:.0%}" if p is not None else ""))
+        what.setStyleSheet("color: " + ("#ffd23d" if end else "white"))
+
+    retry.clicked.connect(start)
+    timer = QTimer()
+    timer.timeout.connect(tick)
+    start()
+    tick()
+    timer.start(100)
+    w.show()
+    qt.exec()
+    return state["code"]
+
+
 def die_together() -> None:
     """Si se cierra la ventana, que no queden descargas trabajando a escondidas."""
     from ctypes import wintypes as W
@@ -356,22 +460,48 @@ def die_together() -> None:
     k.AssignProcessToJobObject(job, k.GetCurrentProcess())
 
 
+def only_one() -> bool:
+    """Una sola preparación a la vez."""
+    if sys.platform == "win32":
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.restype = ctypes.c_void_p
+        only_one.mutex = k.CreateMutexW(None, False, "KaraokeH.Preparar")
+        return ctypes.get_last_error() != 183
+    import fcntl
+
+    home().mkdir(parents=True, exist_ok=True)
+    only_one.lock = open(home() / "preparar.lock", "w")  # noqa: SIM115 - queda abierto mientras dure la preparación
+    try:
+        fcntl.flock(only_one.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 def main() -> int:
     a = sys.argv[1:]
     if a[:1] == ["--modelos"]:
         fetch_models(a[1:])
         return 0
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateMutexW.restype = ctypes.c_void_p
-    main.mutex = k.CreateMutexW(None, False, "KaraokeH.Preparar")  # una sola a la vez
-    if ctypes.get_last_error() == 183:
+    if not only_one():
         return 1
-    die_together()
+    if sys.platform == "win32":
+        die_together()
     if a[:1] == ["--sin-ventana"]:
-        err = guarded(lambda p, t: print(t, "" if p is None else f"{p:.0%}", flush=True))
+        err = guarded(lambda p, t: print(t, "" if p is None else f"{p:.0%}", flush=True), "--sin-modelos" not in a)
         print(err or "listo", flush=True)
         return int(bool(err))
-    os._exit(window())  # si se cerró a mitad de camino, no espera a la descarga
+    try:
+        code = window() if sys.platform == "win32" else window_qt()
+    except Exception:  # noqa: BLE001 - a Qt le falta algo del sistema: 1 es "lo cerraron", y karaokeh no avisaría
+        import traceback
+
+        log(traceback.format_exc())
+        code = 3
+    for p in _running:  # en Windows los corta el sistema (die_together)
+        if p.poll() is None:
+            p.kill()
+    os._exit(code)  # si se cerró a mitad de camino, no espera a la descarga
 
 
 if __name__ == "__main__":

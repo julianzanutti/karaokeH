@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
@@ -17,12 +18,28 @@ def home() -> Path:
     if (ROOT / "instalado").exists():
         if sys.platform == "darwin":  # la app va en Aplicaciones, que no se toca: lo del usuario va a su Biblioteca
             return Path.home() / "Library/Application Support/KaraokeH"
-        base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share"
+        base = os.environ.get("LOCALAPPDATA" if sys.platform == "win32" else "XDG_DATA_HOME") or Path.home() / ".local/share"
         return Path(base) / "KaraokeH"
     return ROOT
 
 
-OUT = {"daw": "KaraokeH - Pistas", "mix": "KaraokeH - Mezclas", "pdf": "KaraokeH - Cifrados"}
+OUT = {"daw": "KaraokeH - Pistas", "mix": "KaraokeH - Mezclas", "pdf": "KaraokeH - Cifrados",
+       "take": "KaraokeH - Grabaciones"}
+
+
+def music() -> Path:
+    """La carpeta Música del usuario (o la personal, si no hay). En Linux se llama según el idioma del sistema: lo dice
+    ~/.config/user-dirs.dirs."""
+    if sys.platform == "linux":
+        cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
+        try:
+            m = re.search(r'^\s*XDG_MUSIC_DIR="(.+)"', cfg.read_text(encoding="utf-8"), re.M)
+        except (OSError, ValueError):
+            m = None
+        if m and (p := Path(m[1].replace("$HOME", str(Path.home()), 1))).is_dir():
+            return p
+    p = Path.home() / "Music"
+    return p if p.exists() else Path.home()
 
 
 def out_root(chosen: str = "") -> Path:
@@ -32,8 +49,7 @@ def out_root(chosen: str = "") -> Path:
         if not p.is_dir():
             raise RuntimeError(f"No está la carpeta {p}. Si es de un disco externo, enchufalo; si no, elegí otra en Ajustes → Archivos")
         return p
-    music = Path.home() / "Music"
-    return music if music.exists() else Path.home()
+    return music()
 
 
 @dataclass
@@ -115,8 +131,18 @@ def cuda_available() -> bool:
 
 
 def prepare_cuda_dlls() -> None:
-    """En Windows, faster-whisper (CTranslate2) usa las DLL de CUDA que trae PyTorch."""
-    if os.name != "nt":
+    """faster-whisper (CTranslate2) usa las librerías de CUDA que trae PyTorch: en Windows hay que decirle dónde están y
+    en Linux, cargarlas antes (las pide por nombre, y si ya están en memoria usa esas)."""
+    if sys.platform == "linux" and cuda_available():
+        import ctypes
+
+        for base in sys.path:
+            for so in (*Path(base).glob("nvidia/cublas/lib/libcublas.so.*"), *Path(base).glob("nvidia/cudnn/lib/libcudnn.so.*")):
+                try:
+                    ctypes.CDLL(str(so), mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass  # si de verdad falta algo, load_whisper sigue con el procesador
+    if sys.platform != "win32":
         return
     try:
         import torch

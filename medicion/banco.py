@@ -21,6 +21,7 @@ from karaoke.app.nucleo import App
 brain=Brain(settings); brain.start(); app=App(settings,brain.port)
 app.motor.mix=lambda o,_f=app.motor.mix:_f({**o,"master":0.0})
 app.motor.k.ke_master(0)
+app.motor.metro=lambda on,eighths=False,volume=0,sound="click",_f=app.motor.metro:_f(on,eighths,0.0,sound)  # el metrónomo no obedece al volumen general
 eng=QQmlApplicationEngine(); app.engine=eng; c=eng.rootContext()
 c.setContextProperty("app",app); c.setContextProperty("firstPage","Songs"); c.setContextProperty("windowed",True)
 eng.load(QUrl.fromLocalFile(str(ROOT/"karaoke/app/qml/Main.qml")))
@@ -31,7 +32,7 @@ app.start()
 class T:
     app=app; ui=w; frames=[0]; t0=time.time()
     @staticmethod
-    def act(a): app.action.emit(a)
+    def act(a): T.eval(f'ui.act("{a}")')  # (no por app.action: con la ventana sin foco el mando no maneja nada)
     @staticmethod
     def shot(n): w.grabWindow().save(str(out/f"{n}.png")); print("captura",n,flush=True)
     @staticmethod

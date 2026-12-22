@@ -32,7 +32,7 @@ Dialog {
 
     Rectangle { width: parent.width; height: 1; color: Theme.line }
     T { text: "Subir la velocidad de a poco"; title: true; size: 30 }
-    Say { text: "Arranca lento y sube 5 % cada tantas vueltas, sin cortar. Si la velocidad que sigue todavía se está preparando, da una vuelta más a la misma." }
+    Say { text: "Arranca lento y sube 5 % cada tantas vueltas, sin cortar." }
     Row { spacing: Theme.px(14)
         Spin { width: Theme.px(300); size: 23; value: d.from; options: { const a = []; for (let t = 50; t <= 95; t += 5) a.push({ v: t / 100, t: "Desde " + t + " %" }); return a } onPicked: v => d.from = v }
         Spin { width: Theme.px(300); size: 23; value: d.to; options: { const a = []; for (let t = 80; t <= 120; t += 5) a.push({ v: t / 100, t: "Hasta " + t + " %" }); return a } onPicked: v => d.to = v }

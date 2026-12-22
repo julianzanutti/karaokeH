@@ -28,6 +28,8 @@ def free_port(want: int) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if sys.platform == "win32":
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:  # recién cerrada, el puerto queda un minuto "en espera": sin esto cambiaría y los celulares no la encuentran
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("0.0.0.0", p))
                 return p

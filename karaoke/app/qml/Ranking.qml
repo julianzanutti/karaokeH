@@ -32,7 +32,7 @@ Page {
                 visible: !!r
                 anchors.bottom: parent.bottom
                 T { anchors.horizontalCenter: parent.horizontalCenter; text: r ? r.avatar : ""; size: modelData === 0 ? 110 : 80 }
-                T { anchors.horizontalCenter: parent.horizontalCenter; text: r ? r.name : ""; title: true; size: 36; color: r ? r.color : "white" }
+                T { width: Theme.px(250); horizontalAlignment: Text.AlignHCenter; text: r ? r.name : ""; title: true; size: 36; color: r ? r.color : "white" }
                 T { anchors.horizontalCenter: parent.horizontalCenter; text: r ? p.n(r.total) : ""; title: true; size: 30 }
                 Item { width: 1; height: Theme.px(14) }
                 Rectangle { width: Theme.px(250); height: Theme.px([360, 240, 170][modelData]); radius: Theme.px(22); color: r ? Qt.alpha(r.color, 0.85) : "transparent"; transformOrigin: Item.Bottom
@@ -46,7 +46,7 @@ Page {
         anchors { right: parent.right; rightMargin: Theme.px(64); top: top.top }
         width: Theme.px(860); spacing: Theme.px(8)
         Repeater { model: p.rank.slice(0, 8); Rectangle { required property var modelData; required property int index; width: parent.width; height: Theme.px(62); radius: Theme.px(14); color: Theme.panel
-            T { x: Theme.px(20); text: (index + 1) + "   " + modelData.avatar + "  " + modelData.name; title: true; size: 27; color: modelData.color; anchors.verticalCenter: parent.verticalCenter }
+            T { x: Theme.px(20); text: (index + 1) + "   " + modelData.avatar + "  " + modelData.name; title: true; size: 27; width: Theme.px(400); color: modelData.color; anchors.verticalCenter: parent.verticalCenter }
             T { x: Theme.px(430); text: modelData.songs + (modelData.songs === 1 ? " tema" : " temas"); size: 23; color: Theme.soft; anchors.verticalCenter: parent.verticalCenter }
             T { anchors { right: parent.right; rightMargin: Theme.px(20); verticalCenter: parent.verticalCenter } text: p.n(modelData.total); title: true; size: 28 } } }
         Item { width: 1; height: Theme.px(14) }

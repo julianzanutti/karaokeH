@@ -57,6 +57,24 @@ Medido en: i3-8100 (4 núcleos), 16 GB, RTX 3060, programa en un disco mecánico
   los golpes fuertes caen todos en el tiempo o el contratiempo del pulso detectado; el bajo: ~71 % de las notas son
   del acorde que suena (el resto, pasos).
 
+## El motor en vivo (4.0)
+
+- **Tono y velocidad se calculan en el motor mientras suena** (`motor/estirar.h`), no en un archivo aparte: antes cada
+  cambio rearmaba las pistas y cortaba el tema. Cuesta cerca del 6 % de un núcleo del i3-8100, y en las mediciones
+  ensucia menos que rubberband. Para guardar una mezcla se sigue armando el archivo.
+- **Todos los tiempos son del tema original.** El motor traduce: la letra, las notas, el puntaje, las partes y las
+  grabaciones no saben a qué velocidad va. De ahí salían varios errores (bajar la velocidad daba más puntaje).
+- **Repetir, contar y el metrónomo los hace el motor, a la muestra.** Con relojes de la pantalla el clic llegaba tarde
+  (lo que demora la salida de sonido) y la cuenta era despareja.
+- **La grabación guarda la voz y la música por separado** y se corrige con la demora del micrófono; queda solo la última.
+- **Bajo y batería en pantalla** (`toques.py`): los mismos detectores que los MIDI de las pistas para DAW, sin red
+  neuronal. Van donde sonaron, no acomodados a la grilla.
+- **El pulso se mide en el ataque de cada golpe** (pasos de 5 ms, ventanas centradas) y no en cuadros de 46 ms: en 14 temas
+  con batería el pulso pasó de caer 38–53 ms antes del golpe a menos de 6. Los temas viejos se vuelven a analizar solos
+  con la app quieta (~9 s cada uno, sin placa), y lo corregido a mano se muda a los tiempos nuevos.
+- Un tema de 4:26 de un archivo propio: se canta a los 21 s y queda completo a los 2:12 (RTX 3060).
+- Un celular que se va del wifi ya no frena a los demás: cada uno tiene su propia cola de salida.
+
 ## Instalador y actualizaciones
 
 - **Instalador chico (25 MB)** y lo pesado se baja en cada PC: PyTorch depende de la placa (cu128 para GTX 16 y RTX, cu126
@@ -69,7 +87,5 @@ Medido en: i3-8100 (4 núcleos), 16 GB, RTX 3060, programa en un disco mecánico
 
 ## Falta
 
-
-- Linux / macOS: Qt, SDL y miniaudio andan igual; faltan compilar el motor y revisar lo específico de Windows
-  (íconos y letras: Segoe MDL2 y Bahnschrift).
+- Probar en una Mac y en un Linux de verdad: las dos versiones las arma y las prueba GitHub, sin placa de video ni sonido.
 - Temas sin letra en internet: escuchar la letra de a tramos para no esperar a toda la separación.

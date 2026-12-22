@@ -1,5 +1,25 @@
 [
   {
+    "version": "4.0.0",
+    "fecha": "2026-12-22",
+    "titulo": "Tono y velocidad al instante, te graba, te afina y arma tu show",
+    "items": [
+      "El tono y la velocidad cambian con el tema sonando, sin esperar ni cortar. En Karaoke se cambian desde la pausa o desde el celular.",
+      "Te graba mientras cantás o tocás: al terminar tocá Escucharme, elegí cuánto de tu voz y cuánto de la música, y guardalo si te gustó. Se apaga en Ajustes → Voz y micrófonos.",
+      "Ensayo: el mapa del tema, abajo, muestra todas las partes. Tocás una y va ahí; arrastrás con el mouse y repite ese pedazo.",
+      "Ensayo: el bajo se ve en tablatura y la batería golpe por golpe, corriendo con el tema. Aparecen en los temas nuevos, y en los que ya tenías a medida que la app los completa.",
+      "Ensayo: afinador para guitarra y bajo, y la escala para improvisar encima de cada tema, en el mástil o en el teclado. Están al preparar el tema y en la pausa.",
+      "Listas (pestaña nueva en Ensayo): armá el repertorio del show en orden, cada tema con su tono y su velocidad, y tocalo de corrido. También cuenta cuánto ensayaste en la semana.",
+      "Cada tema dice cuánto lo ensayaste, y lo marcás como aprendiendo, casi lista o lista para tocar.",
+      "Repetir, la cuenta y el metrónomo van clavados al tema. El pulso y los acordes ahora caen justo donde suenan: los temas que ya tenías se corrigen solos, de a uno, cuando la app queda quieta, y se conserva lo que corregiste a mano.",
+      "Cada cantante tiene su tono: la app recuerda en cuál cantó cada uno y le avisa cuál le queda más cómodo.",
+      "Entre tema y tema se ve quién sigue y qué va a cantar.",
+      "Si se corta internet, los temas en preparación esperan y siguen solos. Los que fallaron se reintentan todos juntos con un botón.",
+      "KaraokeH para Linux, en prueba.",
+      "Arreglamos 70 errores: el puntaje bajando la velocidad, la letra larga descentrada, celulares que trababan la pantalla, temas largos que no se separaban y muchos más."
+    ]
+  },
+  {
     "version": "3.7.0",
     "fecha": "2026-12-21",
     "titulo": "Elegí dónde se guarda, en qué formato y qué IA hace cada cosa",

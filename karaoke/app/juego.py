@@ -241,14 +241,16 @@ class _Player:
         self.lines_all = self.rated = self.combo = self.best_combo = 0
         self.counts: Counter[str] = Counter()
         self.seg_hit: dict[float, float] = {}  # nota dorada (por su comienzo) -> segundos clavados
+        self.sung: Counter[int] = Counter()  # las notas que de verdad cantó afinadas (para conocer su registro)
 
 
 class Performance:
     """players: [{"difficulty", "nomic"}]; own: lo que devuelve owners()."""
 
-    def __init__(self, lines: list[dict], pitch: dict, players: list[dict], own: list[list[int]], key: int = 0,
-                 gold: bool = True):
+    def __init__(self, lines: list[dict], pitch: dict, players: list[dict], own: list[list[int]], key: float = 0,
+                 gold: bool = True, offset: float = 0.0):
         self.n, self.key, self.gold = len(players), key, gold
+        self.offset = offset  # la letra corrida a mano: corre las líneas, no las notas (que ya están en su lugar)
         self.p = [_Player(p.get("difficulty", "normal")) for p in players]
         self.update(lines, pitch, own)
 
@@ -267,9 +269,10 @@ class Performance:
             for i in range(round(s["t0"] / hop), min(n, round(s["t1"] / hop))):
                 self.seg_of[i] = k
         self.line_of = [-1] * n
+        off = self.offset
         for li, ln in enumerate(lines):
-            for i in range(max(0, int((ln["start"] - EDGE) / hop)), min(n, math.ceil((ln["end"] + EDGE) / hop))):
-                if self.line_of[i] < 0 or i * hop >= ln["start"]:
+            for i in range(max(0, int((ln["start"] + off - EDGE) / hop)), min(n, math.ceil((ln["end"] + off + EDGE) / hop))):
+                if self.line_of[i] < 0 or i * hop >= ln["start"] + off:
                     self.line_of[i] = li
         # lo máximo que puede juntar cada jugador (el puntaje va subiendo hasta su final)
         voiced = [0.0] * len(lines)
@@ -341,6 +344,8 @@ class Performance:
                 q = 1.0 if d <= P.diff["full"] else 0.5 if d <= P.diff["half"] else 0.0
             P.total += dt
             P.hit += q * dt
+            if q == 1:
+                P.sung[round(note)] += 1
             if li >= 0:
                 P.line_tot += dt
                 P.line_hit += q * dt
@@ -387,7 +392,14 @@ class Performance:
         sc = self.score(k)
         return {"score": sc, "accuracy": round(100 * P.hit / P.total) if P.total else 0, "perfect": P.counts["perfect"],
                 "great": P.counts["great"], "lines": P.rated, "combo": P.best_combo, "golden": got,
-                "goldenTotal": len(mine), "stars": stars(sc), "verdict": verdict(sc)}
+                "goldenTotal": len(mine), "stars": stars(sc), "verdict": verdict(sc), **self.sung_range(k)}
+
+    def sung_range(self, k: int) -> dict[str, float]:
+        """Entre qué notas cantó cómodo: sin contar el 5 % de cada punta. Vacío si cantó poco."""
+        notes = sorted(self.p[k].sung.elements())
+        if len(notes) < 300:  # menos de ~5 segundos afinados no dice nada
+            return {}
+        return {"lo": notes[int(len(notes) * 0.05)], "hi": notes[int(len(notes) * 0.95)]}
 
 
 def lane_range(segs: list[dict], key: int = 0) -> tuple[float, float]:
@@ -402,6 +414,21 @@ def lane_range(segs: list[dict], key: int = 0) -> tuple[float, float]:
         lo = max(lo, mid - 11)
         hi = lo + 22
     return lo, hi
+
+
+def best_key(pitch: dict | None, lo: float, hi: float) -> int | None:
+    """Cuánto subir o bajar el tema para que le quede cómodo a alguien que canta entre `lo` y `hi`. Se puede cantar una
+    octava arriba o abajo del original, así que alcanza con mover menos de media octava. None si no se sabe."""
+    ms = sorted(s["m"] for s in note_segments(pitch) for _ in range(max(1, round((s["t1"] - s["t0"]) / 0.1))))
+    if len(ms) < 30 or hi - lo < 3:
+        return None
+    a, b = ms[int(len(ms) * 0.05)], ms[int(len(ms) * 0.95)]
+
+    def cost(k: int) -> float:
+        def off(o: int) -> float:  # lo que se pasa por arriba cuesta el doble: es lo que hace gritar
+            return 2 * max(0.0, b + k + o - hi) + max(0.0, lo - a - k - o)
+        return min(off(o) for o in (-24, -12, 0, 12, 24)) + 0.35 * abs(k)
+    return min(range(-6, 7), key=lambda k: (cost(k), abs(k)))
 
 
 def fold(m: float, ref: float) -> float:

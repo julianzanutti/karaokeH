@@ -29,6 +29,8 @@ def fair_reserve(total_gb: float, asked: float) -> float:
 class NoRoom(RuntimeError):
     """La placa no tiene memoria libre suficiente (la está usando otro programa)."""
 
+    never = False  # True: ni vacía le alcanzaría, no tiene sentido esperar
+
 
 class Gpu:
     def __init__(self, reserve_gb: float = 4.0):
@@ -38,6 +40,7 @@ class Gpu:
         self.pinned: set[str] = set()  # el que se está usando ahora: no se saca
         self.streaming = False  # separando la voz: la letra se alinea a la par, así que "voz" tampoco se saca
         self.on: bool | None = None
+        self.total = float("inf")  # GB que tiene la placa
         self.unloaders: dict[str, Callable[[], None]] = {}
         self.loaded: Callable[[], set[str]] = lambda: set()
 
@@ -54,6 +57,7 @@ class Gpu:
                 self.on = torch.cuda.is_available()
                 if self.on:
                     total = torch.cuda.mem_get_info()[1]
+                    self.total = total / GB
                     self.reserve = (min(self.asked, total / GB * 0.6) if self.exact else fair_reserve(total / GB, self.asked))
                     frac = max(0.2, min(1.0, (total - self.reserve * GB) / total))
                     torch.cuda.set_per_process_memory_fraction(frac)  # techo para PyTorch: el margen no se toca
@@ -120,8 +124,10 @@ class Gpu:
                 if not wait:
                     return False
             if time.time() - t0 > wait:
-                raise NoRoom(f"La placa de video no tiene {need - self.reserve:.1f} GB libres (otro programa la "
-                             "está usando). Cerrá juegos o Blender y se reintenta solo.")
+                e = NoRoom(f"La placa de video no tiene {need - self.reserve:.1f} GB libres (otro programa la "
+                           "está usando). Cerrá juegos o Blender y se reintenta solo.")
+                e.never = self.reserve + a + w > self.total
+                raise e
             if not told:
                 told = True
                 log.info("Esperando %.1f GB libres en la placa para %s (hay %.1f)", need, name, self.free_gb())

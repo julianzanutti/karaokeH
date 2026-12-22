@@ -88,6 +88,18 @@ def lyric_sections(lines: list[dict], end: float, chorus: set[int]) -> list[tupl
     return [(round(t, 2), name) for t, name in out]
 
 
+PRE = 4  # compases de pulso que se agregan antes del primero: la cuenta previa del comienzo
+
+
+def grid(beats: list[float], meter: int = 4) -> list[float]:
+    """Los pulsos del tema con los que irían antes del primero."""
+    if len(beats) < 2:
+        return []
+    gaps = sorted(b - a for a, b in zip(beats[:16], beats[1:17]))
+    step, n = gaps[len(gaps) // 2], PRE * meter
+    return [beats[0] - step * (n - i) for i in range(n)] + list(beats)
+
+
 class Chords:
     """Los acordes del tema como se muestran: transportados al tono elegido, con cejilla y en la notación elegida."""
 
@@ -106,6 +118,8 @@ class Chords:
         self.down = int(self.data.get("downbeat") or 0)
         self.meter = int(self.data.get("meter") or 4)
         self.bpm = float(self.data.get("bpm") or 0)
+        self.cents = float(self.data.get("cents") or 0)  # cuánto se aparta la grabación del La 440
+        self.grid = grid(self.beats, self.meter)
         sheet = self.data.get("sheet") or {}
         self.sheet = []
         for ln in sheet.get("lines") or []:
@@ -119,9 +133,21 @@ class Chords:
                 text = section_name(text)
             self.sheet.append({"kind": ln["kind"], "text": text, "bare": bare.rstrip(), "t": float(ln.get("t", 0)),
                                "chords": [{"col": c["col"], "n": self.label(c["n"])} for c in chords]})
+        t = None
+        for ln in reversed(self.sheet):  # un título (o un renglón vacío) empieza cuando empieza lo que tiene abajo
+            if ln["kind"] in ("section", "blank"):
+                ln["t"] = ln["t"] if t is None else t
+            t = ln["t"]
         self.sheet_t = [ln["t"] for ln in self.sheet]
         self.source = self.data.get("source")
         self.sections = [(ln["t"], ln["text"]) for ln in self.sheet if ln["kind"] == "section"] or list(parts or [])
+        if self.sections and self.sections[0][0] > 6:  # lo que suena antes de la primera parte
+            self.sections.insert(0, (0.0, "Intro"))
+
+    def use_sheet(self, rows: list[dict]) -> None:
+        """Un cifrado armado con la letra y los acordes del audio (rows: los renglones de cifrado.from_lyrics)."""
+        self.sheet = [{"kind": r["kind"], "text": r["text"], "bare": "", "t": r["t"], "chords": r["chords"]} for r in rows]
+        self.sheet_t = [r["t"] for r in self.sheet]
 
     def name(self, sym: str, shift: int) -> str:
         if sym == "N":
@@ -170,12 +196,36 @@ class Chords:
         near = min(self.beats[max(0, i - 1): i + 1], key=lambda b: abs(b - t), default=t)
         return near if abs(near - t) < 0.7 * 60 / max(self.bpm, 40) else t
 
+    def to_bar(self, t: float) -> float:
+        """El comienzo de compás más cercano (una parte empieza en el 1, aunque la letra arranque un poco antes)."""
+        near = min(self.bars(), key=lambda b: abs(b - t), default=t)
+        return near if abs(near - t) < 0.6 * self.meter * 60 / max(self.bpm, 40) else self.snap(t)
+
+    def part_starts(self, offset: float = 0.0) -> list[float]:
+        """Dónde empieza cada parte, en tiempo del audio. Las partes están en tiempo de la letra: si se corrió la letra,
+        se corren con ella."""
+        return [self.to_bar(s + offset) for s, _ in self.sections]
+
+    def roll(self, t: float, bars: int = 1) -> float:
+        """Cuántos segundos antes de `t` empieza una cuenta de tantos compases, siguiendo el pulso del tema."""
+        n, g = bars * self.meter, self.grid
+        if not g:
+            return 0.0
+        i = bisect.bisect_left(g, t - 0.03)
+        if i < len(g) and abs(g[i] - t) <= 0.03 and i >= n:
+            return t - g[i - n]
+        k = min(max(i, n), len(g) - 1)  # fuera del pulso: la misma cantidad de golpes, al tempo de ahí
+        return g[k] - g[k - n]
+
+    def beats_left(self, pos: float, to: float) -> int:
+        """Los golpes que faltan para entrar (el número que se ve en la cuenta)."""
+        return max(1, bisect.bisect_left(self.grid, to - 0.03) - bisect.bisect_right(self.grid, pos) + 1)
+
     def section_span(self, t: float, end: float, offset: float = 0.0) -> tuple[float, float] | None:
-        """El principio y el fin de la parte en la que se está (para repetirla), en tiempo del audio. Las partes están
-        en tiempo de la letra: si se corrió la letra, se corren con ella."""
+        """El principio y el fin de la parte en la que se está (para repetirla), en tiempo del audio y a compás."""
         if self.sections:
-            starts = [s + offset for s, _ in self.sections]
-            i = bisect.bisect_right(starts, t) - 1
+            starts = self.part_starts(offset)
+            i = bisect.bisect_right(starts, t + 0.05) - 1
             if i >= 0:
                 b = starts[i + 1] if i + 1 < len(starts) else end
                 if b - starts[i] >= 4:
@@ -206,7 +256,8 @@ class Chords:
                 "segs": [{"t": s["t"], "e": s["e"], "n": s["show"]} for s in self.segs],
                 "shapes": {self.label(n): diagram(self.shape_of(n), self.label(n)) for n in names},
                 "sheet": self.sheet, "source": self.source or {}, "sections": [{"t": a, "n": b} for a, b in self.sections],
-                "bars": self.bars(), "beats": self.beats, "meter": self.meter}
+                "bars": self.bars(), "beats": self.beats, "meter": self.meter, "cents": self.cents,
+                "scale": K.scale(self.data.get("key") or "", self.shift, self.flats, self.latin)}
 
 
 def diagram(shape: str, shown: str) -> dict:
@@ -218,21 +269,37 @@ def diagram(shape: str, shown: str) -> dict:
                                                                  "note": K.name(bn, "") if bn is not None else ""}}
 
 
+BASS = (28, 33, 38, 43)  # Mi, La, Re, Sol
+
+
+def bass_tab(notes: list[list[float]], shift: int = 0) -> list[list[float]]:
+    """La línea de bajo como se toca: [desde, hasta, cuerda (0 = Mi, la más grave), traste], sin saltos de mano."""
+    out, hand = [], 3.0
+    for t0, t1, midi in notes:
+        m = int(midi) + shift
+        while m < BASS[0]:
+            m += 12
+        while m > BASS[3] + 14:
+            m -= 12
+        s, f = min(((s, m - o) for s, o in enumerate(BASS) if 0 <= m - o <= 14),
+                   key=lambda x: (0.8 if x[1] == 0 else abs(x[1] - hand)) + 0.15 * x[1])
+        if f:
+            hand += (f - hand) * 0.5
+        out.append([t0, t1, s, f])
+    return out
+
+
 class Practice:
-    """Metrónomo enganchado al pulso del tema y repetir de A a B."""
+    """Repetir de A a B, subir la velocidad de a poco, tocar solo una vuelta sí y una no. Los saltos, las cuentas y el
+    metrónomo los hace el motor, clavados a la muestra: acá se decide qué toca en cada vuelta."""
 
     def __init__(self) -> None:
         self.a: float | None = None
         self.b: float | None = None
         self.metro = False
-        self.eighths = False
         self.ask = False  # una vuelta suena, la otra la tocás solo
         self.train: dict | None = None  # subir la velocidad de a poco: {"to", "step", "every", "laps"}
         self.passes = 0  # vueltas de la parte que se repite
-        self._next = 0.0  # hasta dónde ya se programaron los golpes
-
-    def reset(self, t: float) -> None:
-        self._next = t
 
     @property
     def looping(self) -> bool:
@@ -270,25 +337,7 @@ class Practice:
             return None
         return round(min(self.train["to"], tempo + self.train["step"]), 2)
 
-    def clicks(self, beats: list[float], down: int, t: float, ahead: float = 0.12,
-               meter: int = 4) -> list[tuple[float, bool | None]]:
-        """Golpes que caen entre lo ya programado y t + ahead: (momento, ¿es el 1 del compás? o None = corchea)."""
-        if not (self.metro or self.hush) or not beats:
-            return []
-        lo, hi = max(self._next, t - 0.02), t + ahead
-        if hi <= lo:
-            return []
-        i = bisect.bisect_left(beats, lo)
-        out: list[tuple[float, bool | None]] = []
-        if self.eighths:
-            for a, b in zip(beats[max(0, i - 1):], beats[max(1, i):]):
-                if a >= hi:
-                    break
-                if lo <= (a + b) / 2 < hi:
-                    out.append(((a + b) / 2, None))
-        while i < len(beats) and beats[i] < hi:
-            out.append((beats[i], (i - down) % meter == 0))
-            i += 1
-        out.sort(key=lambda x: x[0])
-        self._next = hi
-        return out
+    def upcoming(self, tempo: float) -> float | None:
+        """La velocidad que tiene que tomar la vuelta que viene, si toca subir."""
+        t = self.train
+        return self.faster(tempo) if t and t["laps"] + 1 >= t["every"] else None

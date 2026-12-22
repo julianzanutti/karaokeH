@@ -101,7 +101,7 @@ Item {
         id: lane
         visible: pv.cv.ok && !pv.sheetMode || (pv.drums && (pv.cv.bars || []).length > 0)
         anchors { left: parent.left; right: parent.right; leftMargin: Theme.px(56); rightMargin: Theme.px(56) }
-        y: pv.inst === "voz" ? parent.height - Theme.px(470) : Theme.px(510)
+        y: pv.inst === "voz" ? parent.height - Theme.px(504) : Theme.px(pv.drums ? 380 : 510)
         height: Theme.px(pv.drums ? 70 : 96)
         clip: true
         readonly property real span: 12 // segundos a la vista
@@ -148,6 +148,40 @@ Item {
         Rectangle { x: lane.head - width / 2; width: Theme.px(4); height: lane.height; color: "white" }
     }
 
+    // ---------------------------------------------------------------- lo que toca el bajo (tablatura) o la batería
+    Item {
+        id: notes
+        readonly property var nv: pv.st.noteView
+        readonly property var bass: nv.bass || []
+        readonly property var kit: nv.drums || ({})
+        readonly property bool tab: pv.inst === "bajo" && bass.length > 0
+        readonly property bool hits: pv.drums && ((kit.kick || []).length + (kit.snare || []).length) > 0
+        readonly property int win: Math.floor(pv.t / 4) // la lista se renueva cada 4 s con lo que está a la vista
+        function near(l, f) { const a = win * 4 - 4, b = win * 4 + lane.span + 4; return l.filter(x => f(x) > a && f(x) < b) }
+        visible: app.prefsMap.note_lane && lane.visible && (tab || hits)
+        anchors { left: lane.left; right: lane.right; top: lane.bottom; topMargin: Theme.px(12) }
+        height: Theme.px(tab ? 160 : 210); clip: true
+        Rectangle { anchors.fill: parent; radius: Theme.px(18); color: "#900b0711" }
+        Repeater { model: notes.tab ? 4 : 0; Rectangle { required property int index; y: notes.height * (index + 0.5) / 4; width: notes.width; height: Theme.px(2); color: "#40ffffff" } }
+        Item {
+            x: lane.head - pv.t * lane.pps; height: notes.height
+            Repeater { model: notes.visible && notes.tab ? notes.near(notes.bass, x => x[0]) : []
+                Rectangle { required property var modelData; readonly property bool on: pv.t >= modelData[0] - 0.03 && pv.t < modelData[1]
+                    x: modelData[0] * lane.pps; width: Math.max(Theme.px(34), (modelData[1] - modelData[0]) * lane.pps - Theme.px(4)); height: Theme.px(34); radius: Theme.px(10)
+                    y: notes.height * (3 - modelData[2] + 0.5) / 4 - height / 2; color: on ? pv.hot : "#3d6a86"
+                    T { x: Theme.px(9); anchors.verticalCenter: parent.verticalCenter; text: modelData[3]; title: true; size: 25; color: parent.on ? Theme.ink : "white" } } }
+            Repeater { model: notes.visible && notes.hits ? [["hat", 0], ["snare", 1], ["kick", 2]] : []
+                Item { id: voice; required property var modelData
+                    Repeater { model: notes.near(notes.kit[voice.modelData[0]] || [], x => x)
+                        Rectangle { required property real modelData; readonly property bool on: Math.abs(pv.t - modelData) < 0.07; readonly property int k: voice.modelData[1]
+                            width: Theme.px([16, 28, 34][k]); height: width; radius: k === 1 ? Theme.px(5) : width / 2; x: modelData * lane.pps - width / 2; y: notes.height * (k + 0.5) / 3 - height / 2
+                            color: on ? "white" : ["#8fd8ff", Theme.gold, Theme.accent][k]; scale: on ? 1.25 : 1 } } } }
+        }
+        Rectangle { visible: notes.hits; width: Theme.px(132); height: parent.height; radius: Theme.px(18); color: "#f00b0711" }
+        Column { visible: notes.hits; x: Theme.px(14); Repeater { model: ["Platillo", "Redoblante", "Bombo"]; Item { required property string modelData; width: Theme.px(120); height: notes.height / 3; T { anchors.verticalCenter: parent.verticalCenter; text: modelData; size: 19; color: "#d8ffffff" } } } }
+        Rectangle { x: lane.head - width / 2; width: Theme.px(4); height: notes.height; color: "white" }
+    }
+
     // ---------------------------------------------------------------- notas del ensayo (las que escribió el músico)
     Rectangle {
         readonly property string txt: (pv.st.songInfo.options || {}).notes || ""
@@ -178,26 +212,28 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool on: index === sl.at
+                readonly property real k: app.prefsMap.sheet_size || 1
                 readonly property real cw: mono.advanceWidth
                 width: sl.width
-                height: modelData.kind === "section" ? Theme.px(62) : modelData.kind === "blank" ? Theme.px(18) : modelData.kind === "sung" ? Theme.px(84) : Theme.px(46)
+                height: Theme.px((modelData.kind === "section" ? 62 : modelData.kind === "blank" ? 18 : modelData.kind === "sung" ? 84 : 46) * k)
                 opacity: index < sl.at ? 0.45 : 1
-                TextMetrics { id: mono; font.family: Theme.mono; font.pixelSize: Theme.px(30); text: "M" }
+                TextMetrics { id: mono; font.family: Theme.mono; font.pixelSize: Theme.px(30 * row.k); text: "M" }
+                TapHandler { enabled: row.modelData.t !== undefined && row.modelData.t !== null; onTapped: pv.st.seekTo(row.modelData.t) } // tocar un renglón: ir ahí
                 Rectangle { visible: row.on; anchors { fill: parent; leftMargin: -Theme.px(14); rightMargin: -Theme.px(14) } radius: Theme.px(12); color: "#26ffffff" }
-                T { visible: row.modelData.kind === "section"; anchors.bottom: parent.bottom; text: row.modelData.text; title: true; size: 30; color: Theme.accent }
+                T { visible: row.modelData.kind === "section"; anchors.bottom: parent.bottom; text: row.modelData.text; title: true; size: 30 * row.k; color: Theme.accent }
                 Repeater { // los acordes, en la columna donde caen
                     model: row.modelData.kind === "sung" || row.modelData.kind === "chords" || row.modelData.kind === "mixed" ? row.modelData.chords : []
-                    Text { required property var modelData; x: modelData.col * row.cw; y: 0; text: modelData.n; color: pv.hot; font { family: Theme.mono; pixelSize: Theme.px(30); bold: true } }
+                    Text { required property var modelData; x: modelData.col * row.cw; y: 0; text: modelData.n; color: pv.hot; font { family: Theme.mono; pixelSize: Theme.px(30 * row.k); bold: true } }
                 }
                 Text {
                     visible: row.modelData.kind === "sung" || row.modelData.kind === "lyric"
-                    y: row.modelData.kind === "sung" ? Theme.px(40) : Theme.px(4)
-                    text: row.modelData.text; color: row.on ? "white" : "#e6ffffff"; font { family: Theme.mono; pixelSize: Theme.px(30) }
+                    y: Theme.px(row.modelData.kind === "sung" ? 40 * row.k : 4)
+                    text: row.modelData.text; color: row.on ? "white" : "#e6ffffff"; font { family: Theme.mono; pixelSize: Theme.px(30 * row.k) }
                 }
                 Text { // renglón con acordes sueltos (intro, solo): se muestra tal cual menos los acordes
                     visible: row.modelData.kind === "chords" || row.modelData.kind === "mixed"
                     text: row.modelData.bare
-                    color: Theme.soft; font { family: Theme.mono; pixelSize: Theme.px(30) }
+                    color: Theme.soft; font { family: Theme.mono; pixelSize: Theme.px(30 * row.k) }
                 }
             }
         }

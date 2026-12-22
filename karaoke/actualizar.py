@@ -21,8 +21,8 @@ from .config import ROOT, home
 log = logging.getLogger("karaoke.actualizar")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 API = "https://api.github.com/repos/{}/releases/latest"
-# lo que se baja para actualizar: el instalador en Windows, el disco con la app en la Mac
-KIND = ".dmg" if sys.platform == "darwin" else ".exe"
+# lo que se baja para actualizar: el instalador en Windows, el disco con la app en la Mac, el paquete en Linux
+KIND = {"darwin": ".dmg", "linux": ".tar.gz"}.get(sys.platform, ".exe")
 UV = ROOT / ("uv.exe" if sys.platform == "win32" else "uv")
 
 
@@ -82,11 +82,28 @@ def download(new: dict[str, Any], say: Callable[[float], None]) -> Path:
     return out
 
 
+def unpack(setup: Path) -> Path:
+    """Lo que hay que correr para instalar. En Linux está adentro del paquete: se abre mientras la app sigue en pantalla."""
+    if sys.platform != "linux":
+        return setup
+    r = subprocess.run(["tar", "-xzf", str(setup), "-C", str(setup.parent)], capture_output=True, text=True)
+    script = setup.parent / "KaraokeH/instalar.sh"
+    if r.returncode or not script.exists():
+        raise RuntimeError(f"No se pudo abrir el paquete: {r.stderr.strip()[-300:]}")
+    setup.unlink()
+    return script
+
+
 def launch(setup: Path) -> None:
     """Corre el instalador encima de esta versión: espera a que la app se cierre, copia lo nuevo y la vuelve a abrir.
     En la Mac abre el disco con la versión nueva: se arrastra a Aplicaciones (reemplaza la anterior)."""
     if sys.platform == "darwin":
         subprocess.Popen(["open", str(setup)])
+        return
+    if sys.platform == "linux":  # en otra sesión, para que siga cuando esta se cierre; lo que diga queda anotado
+        with open(home() / "actualizar.log", "wb") as f:
+            subprocess.Popen(["bash", str(setup), "--actualizar"], cwd=str(home()), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=f, stderr=f)
         return
     subprocess.Popen([str(setup), "/SILENT", "/NORESTART", f"/DIR={ROOT}"], cwd=str(setup.parent), close_fds=True)
 

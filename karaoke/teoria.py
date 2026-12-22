@@ -253,3 +253,18 @@ def display(sym: str, shift: int = 0, latin: bool = False, flats: bool | None = 
 def key_name(root: int, minor: bool, latin: bool = False) -> str:
     flats = uses_flats(root, minor)
     return name(root, "m" if minor else "", None, flats, latin)
+
+
+SCALES = {"M": ((0, 2, 4, 7, 9), (0, 2, 4, 5, 7, 9, 11)), "m": ((0, 3, 5, 7, 10), (0, 2, 3, 5, 7, 8, 10))}
+
+
+def scale(key: str, shift: int = 0, flats: bool = False, latin: bool = False) -> dict:
+    """Las notas para improvisar sobre el tema: la pentatónica de su tono (no falla nunca) y la escala entera."""
+    k = parse(key)
+    if not k:
+        return {}
+    root, minor = (k[0] + shift) % 12, k[1] == "m"
+    penta, full = SCALES["m" if minor else "M"]
+    return {"root": root, "name": ("Pentatónica menor de " if minor else "Pentatónica mayor de ") + name(root, "", None, flats, latin),
+            "penta": [(root + i) % 12 for i in penta], "full": [(root + i) % 12 for i in full],
+            "names": [name(i, "", None, flats, latin) for i in range(12)]}

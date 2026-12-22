@@ -10,6 +10,7 @@ Focusable {
     property bool multi: false
     property real size: 28
     signal accepted()
+    function append(s) { input.text += s; input.cursorPosition = input.length; input.forceActiveFocus() } // letras tocadas desde otra parte de la pantalla
     wantsKeys: !Nav.pad
     implicitHeight: Theme.px(68)
     implicitWidth: Theme.px(700)

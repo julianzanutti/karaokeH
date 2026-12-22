@@ -11,6 +11,9 @@ temas a la vez y cada uno sale antes. Lo que un tema busca en internet (letra, c
 en paralelo con su propio audio. La cola se puede ordenar, pausar, cancelar y reintentar (`order`, `held`,
 `hold_all`) y se guarda en cola.json. Cada etapa mira si su resultado ya existe: si se apaga la PC a mitad de camino,
 al volver a abrir la app el tema sigue desde donde quedó.
+
+Lo que no es culpa del tema (sin internet, la placa ocupada por un juego) no le gasta intentos: la cola espera y sigue
+sola. Y con la app abierta y quieta (nadie canta ni se prepara nada) se repasan de a uno los temas viejos: ver _chore.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -30,7 +34,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import sonido, youtube
+from . import sonido, variants, youtube
 from .config import OUT, Settings, out_root
 from .db import DB
 
@@ -41,6 +45,8 @@ MARGIN = 10.0  # ventaja mínima que tiene que quedar siempre entre la separaci�
 IDLE = 180  # segundos sin trabajo para soltar la placa de video
 # prioridad de cada trabajo de la GPU: menor = antes
 PRIO = {"voice": 0, "lyrics": 1, "refine": 5, "backing": 8, "stems": 9}
+SHORT = {"lyrics": "Letra nueva", "backing": "Coros", "stems": "Separar de nuevo"}  # pedidos sueltos sobre temas ya listos
+SETTLE = 20.0  # segundos de calma antes de repasar temas viejos
 TRIES = 4  # si un tema falla se reintenta solo 3 veces; recién al cuarto intento queda con error
 NEED_DISK = 1.5  # GB libres para empezar un tema (video, pistas y lo provisorio)
 WAIT = [15, 45, 90]  # segundos antes de cada reintento
@@ -72,6 +78,8 @@ def low_priority() -> None:
 
         k = ctypes.windll.kernel32
         k.SetThreadPriority(ctypes.c_void_p(-2), -2)  # este hilo, prioridad mínima
+    elif sys.platform == "linux":
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)  # en Linux la prioridad es de cada hilo
 
 
 def _media(d: Path, stem: str) -> Path | None:
@@ -98,8 +106,7 @@ def _swap_stems(new: Path, stems: Path) -> None:
     """Pone las pistas nuevas en el lugar de las viejas. Windows no deja pisar un archivo que se está leyendo (alguien
     lo está escuchando justo ahora): se espera un poco."""
     names = {p.name for p in new.glob("*.flac")}
-    for p in stems.glob("v_k*"):
-        shutil.rmtree(p, ignore_errors=True)  # las de otro tono o velocidad salen de las viejas
+    variants.drop(stems)  # las de otro tono o velocidad salen de las viejas
 
     def patient(fn: Callable[[], Any]) -> None:
         for k in range(40):
@@ -130,9 +137,8 @@ def can_start(avail: float, total: float, speed: float) -> bool:
 
 def _cuda_broken(e: BaseException) -> bool:
     """Errores de CUDA que dejan la placa inutilizable hasta reiniciar el proceso (no el "sin memoria" común)."""
-    import torch
-
-    if isinstance(e, torch.OutOfMemoryError):
+    torch = sys.modules.get("torch")  # si no está cargado no fue la placa (y cargarlo acá podría fallar también)
+    if torch is None or isinstance(e, torch.OutOfMemoryError):
         return False
     return type(e).__name__ == "AcceleratorError" or "CUDA error" in str(e)
 
@@ -143,6 +149,31 @@ def _mps_failed(e: BaseException) -> bool:
         return False
     text = f"{type(e).__name__} {e}".lower()
     return "mps" in text or "metal" in text
+
+
+def _online() -> bool:
+    import socket
+
+    try:
+        socket.create_connection(("www.youtube.com", 443), 5).close()
+        return True
+    except OSError:
+        return False
+
+
+def _outside(e: BaseException) -> tuple[str, float, str] | None:
+    """Fallas que no son del tema: (qué es, segundos de espera, lo que se muestra). None = es del tema."""
+    from .gpu import NoRoom
+
+    if isinstance(e, NoRoom):
+        return None if e.never else ("placa", 60, "La placa de video está ocupada: sigue solo cuando se libere")
+    low = str(e).lower()
+    if ("sign in to confirm" in low and "bot" in low) or "http error 429" in low:
+        return "red", 300, "YouTube está controlando que no seamos un robot: sigue solo en un rato"
+    if _no_net(low) and not _online():  # con internet andando el problema es de ese tema
+        return "red", 60, "Sin internet: sigue solo cuando vuelva"
+    return None
+
 
 class _Draft:
     """Letra y notas provisorias de un tema que se está separando. Cada tramo nuevo de voz se escucha una sola vez."""
@@ -156,15 +187,16 @@ class _Draft:
         self.midi: list[int] = []
         self.lines: list[dict] | None = None
         self.synced = False
+        self.sure: list[list[dict]] = []  # las palabras de las primeras líneas, que ya no se mueven
 
     def extend(self, voice: np.ndarray, done: int) -> bool:
         from . import ctc
         from . import lyrics as L
-        from .align import lines_partial
+        from .align import heard, lines_partial
         from .ia import notas
 
         fut = self.pl._lyrics.get(self.sid)  # noqa: SLF001
-        if not fut or not fut.done() or not fut.result():
+        if not fut or not fut.done() or fut.exception() or not fut.result():
             return False  # sin letra todavía (o la tiene que escribir la IA, y para eso hace falta todo el tema)
         try:
             if self.lines is None:
@@ -179,11 +211,16 @@ class _Draft:
             midi = notas.reference(self.v16[keep:])["midi"]
             self.midi = midi if not old else self.midi[:cut] + midi[cut - keep // 320:]
             avail = len(self.v16) / 16000
-            words = ctc.align_words(self.v16, [ln["text"] for ln in self.lines], s.models_dir, s.device, partial=True,
-                                    em=self.em)
+            # lo que ya quedó firme no se vuelve a buscar: se sigue desde donde termina
+            f0 = round(max((w["end"] for ws in self.sure for w in ws if "end" in w), default=0.0) / 0.02)
+            more = ctc.align_words(self.v16, [ln["text"] for ln in self.lines[len(self.sure):]], s.models_dir, s.device,
+                                   partial=True, em=self.em[f0:])
+            words = self.sure + [[{**w, "start": round(w["start"] + f0 * 0.02, 3), "end": round(w["end"] + f0 * 0.02, 3)}
+                                  if "start" in w else w for w in ws] for ws in more]
             out = lines_partial(self.lines, words, self.synced, avail, self.dur)
             if out is None:
                 return False
+            self.sure = words[:max(len(self.sure), heard(words, avail) - 2)]  # las últimas dos todavía se pueden acomodar
             d, cand = s.song_dir(self.sid), fut.result()
             write_json(d / "lyrics.json", {"source": "lrclib-synced" if self.synced else "lrclib-plain", "language": "",
                                            "artist": self.song["artist"], "track": self.song["track"], "partial": True,
@@ -214,6 +251,10 @@ class Pipeline:
         self._chord_q: queue.PriorityQueue = queue.PriorityQueue()
         self._chord_want: dict[int, tuple] = {}
         self._chord_thread: threading.Thread | None = None
+        self._chores: list[int] = []  # temas listos que falta repasar en este arranque (ver _chore)
+        self._busy_at = time.time()  # la última vez que había algo en marcha
+        self._edits = threading.Lock()  # acordes.json y sus correcciones se guardan juntos
+        self._mixing = threading.Lock()  # una mezcla por vez, y nadie toca las pistas mientras tanto
         self._lyrics: dict[int, Any] = {}  # letra que se está buscando: Future
         self._sheets: dict[int, Any] = {}  # cifrado que se está buscando (mientras baja el audio): Future
         self._models_loaded = False
@@ -224,6 +265,7 @@ class Pipeline:
         self.hold_all = False  # toda la cola en pausa
         self.step = ""  # qué hace el tema actual (para la ventana de la cola)
         self._not_before: dict[int, float] = {}  # falló: se reintenta solo a partir de este momento
+        self._until: dict[str, float] = {}  # toda la cola espera: "red" (los que falta bajar) o "placa" (todos)
         self._stop: dict[int, str] = {}  # pedido de cortar el tema actual: "pause", "cancel" o "yield"
         self._wake = threading.Event()
         self._queue_path = settings.data_dir / "cola.json"
@@ -244,10 +286,12 @@ class Pipeline:
         from .ia import pesos
 
         self.apply_prefs()
-        gpu.loaded = lambda: set(pesos.loaded()) | ({"whisper"} if align.whisper_loaded() else set())
+        gpu.loaded = lambda: set(pesos.loaded()) | ({"whisper"} if align.whisper_on_gpu() else set())
         gpu.unloaders = {n: (lambda n=n: pesos.unload(n)) for n in ("voz", "coros", "banda", "letra")}
         gpu.unloaders["whisper"] = align.unload_whisper
         self._last_use = 0.0
+        self._warming = False
+        self._videos: set[int] = set()  # temas cuyo video se está trayendo ahora
 
     def pref(self, key: str, default: Any = None) -> Any:
         return self.prefs[key] if self.prefs is not None else default
@@ -271,12 +315,18 @@ class Pipeline:
         self._thread = threading.Thread(target=self._run, name="karaoke-gpu", daemon=True)
         self._thread.start()
         if self.order:
-            self._side.submit(self._warm)
+            self.warm()
         self._changed()
         # los temas que ya estaban (de antes de la 3.2) se analizan de fondo, de a uno, cuando la cola está quieta
-        for song in self.db.list_songs(only_ready=True):
-            if song.get("done", 1) and not song.get("chords"):
+        ready = [s for s in self.db.list_songs(only_ready=True) if s.get("done", 1)]
+        for song in ready:
+            if not song.get("chords"):
                 self.chords(song["id"])
+        # y se repasan todos, primero los que se cantaron último
+        self._chores = [s["id"] for s in sorted(ready, key=lambda s: -(s.get("last_played") or 0))]
+        if self._chores:
+            with self._lock:
+                self._chord_on()
 
     def working(self, sid: int) -> bool:
         return self.current == sid
@@ -295,11 +345,11 @@ class Pipeline:
             else:
                 self.order.append(song_id)
             self._not_before.pop(song_id, None)
+            self._until.clear()  # lo pidieron ahora: se prueba ya, aunque se estuviera esperando
         song = self.db.get_song(song_id)
         if song and song.get("status") == "queued" and not song.get("stage"):
             self.db.update_song(song_id, stage="En cola")
-        if self._started:
-            self._side.submit(self._warm)
+        self.warm()
         self._changed()
 
     # ---- la cola: lo que se ve y se toca desde la ventana "Cola de preparación" ----
@@ -311,7 +361,26 @@ class Pipeline:
         now = time.time()
         return {"type": "proc", "order": list(self.order), "held": sorted(self.held), "hold_all": self.hold_all,
                 "current": self.current, "step": self.step if self.current is not None else "",
-                "waits": {str(k): round(v - now) for k, v in self._not_before.items() if v > now}}
+                "waits": {str(k): round(v - now) for k, v in self._not_before.items() if v > now},
+                "jobs": self._jobs()}
+
+    def _jobs(self) -> list[dict[str, Any]]:
+        """Los pedidos sueltos que esperan su turno (letra nueva, coros, separar de nuevo), en orden."""
+        with self.q.mutex:
+            return [{"job": j, "song_id": sid, "text": SHORT.get(j, j)} for _, _, j, sid, _ in sorted(self.q.queue)]
+
+    def _drop_jobs(self, sid: int | None) -> None:
+        keep = []
+        while True:
+            try:
+                item = self.q.get_nowait()
+            except queue.Empty:
+                break
+            self.q.task_done()
+            if sid not in (None, item[3]):
+                keep.append(item)
+        for item in keep:
+            self.q.put(item)
 
     def _changed(self) -> None:
         self._wake.set()
@@ -324,8 +393,11 @@ class Pipeline:
         self.notify(st)
 
     def control(self, action: str, sid: int | None = None) -> None:
-        """pause / resume / now / top / up / down / pause_all / resume_all (cancelar = borrar el tema: ver stop)."""
+        """pause / resume / now / top / up / down / pause_all / resume_all (cancelar = borrar el tema: ver stop).
+        drop_jobs: olvidarse de los pedidos sueltos que esperan (los coros de todos), de un tema o de todos."""
         with self._lock:
+            if action in ("resume", "now", "top", "resume_all"):
+                self._until.clear()
             preparing = self.current is not None and self.current in self.order
             if action == "pause_all":
                 self.hold_all = True
@@ -334,6 +406,8 @@ class Pipeline:
             elif action == "resume_all":
                 self.hold_all = False
                 self.held.clear()
+            elif action == "drop_jobs":
+                self._drop_jobs(sid)
             elif sid is None or sid not in self.order:
                 return
             elif action == "pause":
@@ -371,6 +445,7 @@ class Pipeline:
                 self.order.remove(sid)
             self.held.discard(sid)
             self._not_before.pop(sid, None)
+            self._drop_jobs(sid)
         end = time.time() + wait
         while self.current == sid and time.time() < end:
             time.sleep(0.1)
@@ -381,24 +456,52 @@ class Pipeline:
             raise Stopped()
 
     def warm(self) -> None:
-        """Alguien entró a buscar un tema: se van cargando los modelos."""
-        if self._started:
-            self._side.submit(self._warm)
+        """Alguien entró a buscar un tema: se van cargando los modelos (una vez, aunque agreguen veinte seguidos)."""
+        if not self._started or self._warming:
+            return
+        self._warming = True
+
+        def go() -> None:
+            try:
+                self._warm()
+            finally:
+                self._warming = False
+
+        self._side.submit(go)
 
     def _put(self, job: str, sid: int, kw: dict | None = None) -> None:
-        self.q.put((PRIO[job], next(self._n), job, sid, kw or {}))
+        kw = kw or {}
+        with self.q.mutex:  # apretaron dos veces el mismo botón
+            again = any((j, s, k) == (job, sid, kw) for _, _, j, s, k in self.q.queue)
+        if not again:
+            self.q.put((PRIO[job], next(self._n), job, sid, kw))
         self._wake.set()
 
+    def _next_job(self) -> tuple | None:
+        """El próximo pedido suelto. La letra pasa primero; los largos (los coros de todos, separar de nuevo) esperan a
+        que no quede ningún tema por preparar, y no salen con la cola en pausa."""
+        with self.q.mutex:
+            top = self.q.queue[0][0] if self.q.queue else None
+        if top is None or (top >= PRIO["backing"] and (self.hold_all or self._next_song()[0] is not None)):
+            return None
+        try:
+            return self.q.get_nowait()
+        except queue.Empty:  # justo los sacaron
+            return None
+
     def _warm(self) -> None:
-        """Mientras baja el audio se cargan los modelos: cuando llega, la placa ya está lista."""
+        """Mientras baja el audio se cargan los modelos: cuando llega, la placa ya está lista. Solo los que ya están en
+        el disco: bajarlos lo hace el tema que los necesita, que muestra cuánto falta y se puede cancelar."""
         try:
             from . import separate
             from .gpu import gpu
+            from .ia import pesos
 
             self._models_loaded = True
             self._last_use = time.time()
             for name in ("banda" if self.s.separation == "rapida" else "voz", "letra"):
-                if gpu.ensure(name, wait=0):  # precargar solo si sobra lugar: nunca a costa del margen libre
+                # precargar solo si sobra lugar: nunca a costa del margen libre
+                if pesos.ready(self.s.models_dir, separate.variant_of(self.s, name)) and gpu.ensure(name, wait=0):
                     separate.load(self.s, name)
         except Exception:  # noqa: BLE001 - si falla acá, falla con su mensaje cuando haga falta
             log.warning("No se pudieron precargar los modelos: %s", traceback.format_exc(limit=2))
@@ -419,10 +522,13 @@ class Pipeline:
         with self._lock:
             if self.hold_all:
                 return None, soon
+            net = self._until.get("red", 0)
             for sid in self.order:
                 if sid in self.held:
                     continue
-                t = self._not_before.get(sid, 0)
+                t = max(self._not_before.get(sid, 0), self._until.get("placa", 0))
+                if net > now and not audio_file(self.s.song_dir(sid)):
+                    t = max(t, net)
                 if t > now:
                     soon = min(soon, t - now)
                     continue
@@ -436,51 +542,57 @@ class Pipeline:
         low_priority()
         self._last_use = time.time()
         while True:
-            # 1) los pedidos cortos sobre temas ya listos (rehacer la letra, separar coros) pasan primero
             try:
-                prio, _, job, sid, kw = self.q.get_nowait()
-            except queue.Empty:
-                job = None
-            if job:
-                try:
-                    if self.db.get_song(sid):
-                        self._yield_to_singer()
-                        self.current, self.step = sid, {"lyrics": "Letra nueva", "backing": "Coros", "stems": "Separar de nuevo"}.get(job, job)
-                        self._models_loaded = True
-                        from .gpu import gpu
+                self._turn()
+            except Exception:  # noqa: BLE001 - si este hilo se muere, no se prepara nada más hasta reabrir la app
+                log.exception("Falló la cola de preparación")
+                time.sleep(5)
 
-                        gpu.job()
-                        fn = {"lyrics": self.redo_lyrics, "backing": self.backing, "stems": self.redo_stems}[job]
-                        self._guarded(job, sid, fn, sid, **kw)
-                finally:
-                    with self._lock:
-                        self.current = None
-                        self._stop.pop(sid, None)
-                    self._last_use = time.time()
-                    self.q.task_done()
+    def _turn(self) -> None:
+        # 1) los pedidos cortos sobre temas ya listos (rehacer la letra, separar coros)
+        item = self._next_job()
+        if item:
+            _, _, job, sid, kw = item
+            try:
+                if self.db.get_song(sid):
+                    self._yield_to_singer()
+                    self.current, self.step = sid, SHORT.get(job, job)
                     self.notify(self.state())
-                continue
-            # 2) el próximo tema de la cola, de punta a punta
-            sid, soon = self._next_song(take=True)
-            if sid is not None:
-                try:
-                    self._prepare(sid)
-                finally:
-                    with self._lock:
-                        self.current, self.step = None, ""
-                        self._stop.pop(sid, None)
-                    self._last_use = time.time()
-                    self._changed()
-                continue
-            # 3) nada que hacer: se espera, y si pasa un rato se libera la placa para el video y otros programas
-            self._wake.wait(timeout=max(1.0, soon))
-            self._wake.clear()
-            if self._models_loaded and not self.order and time.time() - self._last_use > IDLE \
-                    and self.pref("unload_idle", True):
-                try:
-                    self.unload_models()
-                except Exception:  # noqa: BLE001
-                    log.exception("No se pudieron descargar los modelos")
+                    self._models_loaded = True
+                    from .gpu import gpu
+
+                    gpu.job()
+                    fn = {"lyrics": self.redo_lyrics, "backing": self.backing, "stems": self.redo_stems}[job]
+                    self._guarded(job, sid, fn, sid, **kw)
+            finally:
+                with self._lock:
+                    self.current = None
+                    self._stop.pop(sid, None)
+                self._last_use = time.time()
+                self.q.task_done()
+                self.notify(self.state())
+            return
+        # 2) el próximo tema de la cola, de punta a punta
+        sid, soon = self._next_song(take=True)
+        if sid is not None:
+            try:
+                self._prepare(sid)
+            finally:
+                with self._lock:
+                    self.current, self.step = None, ""
+                    self._stop.pop(sid, None)
+                self._last_use = time.time()
+                self._changed()
+            return
+        # 3) nada que hacer (o está todo en pausa): se espera, y si pasa un rato se libera la placa para el video y
+        # otros programas
+        self._wake.wait(timeout=max(1.0, soon))
+        self._wake.clear()
+        if self._models_loaded and time.time() - self._last_use > IDLE and self.pref("unload_idle", True):
+            try:
+                self.unload_models()
+            except Exception:  # noqa: BLE001
+                log.exception("No se pudieron descargar los modelos")
 
     def _prepare(self, sid: int) -> None:
         """Un tema entero: audio, voz con letra y notas, retoques y acordes. Recién después, el siguiente."""
@@ -553,10 +665,15 @@ class Pipeline:
                         self.order.remove(sid)
                 return False
             log.error("Falló la canción %s (%s): %s", sid, job, traceback.format_exc())
+            full = job not in SHORT  # un paso del tema entero (no un pedido corto de letra o coros)
+            # si ya se podía cantar, que le falte un retoque no lo saca de la lista
+            complete = self.is_complete(sid) or (full and job not in ("fetch", "voice") and self.singable(sid))
+            if out := _outside(e):
+                self._outage(job, sid, kw, complete, *out)
+                return False
             n = self._tries.get(str(sid), 0) + 1  # intentos fallidos de este tema
             self._tries[str(sid)] = n
             self._save_tries()
-            complete = self.is_complete(sid)
             broken = _cuda_broken(e)
             if _mps_failed(e) and self.s.device != "cpu":
                 # se sigue con el procesador: más lento, pero sale (y no se vuelve a probar hasta abrir de nuevo)
@@ -569,12 +686,11 @@ class Pipeline:
             no_disk = _disk_full(e)
             if no_disk:
                 n = self._tries[str(sid)] = TRIES  # insistir no hace lugar: se avisa enseguida
-            full = job not in ("lyrics", "backing", "stems")  # un paso del tema entero (no un pedido corto de letra o coros)
             if n < TRIES:
                 wait = WAIT[max(1, min(n, len(WAIT))) - 1]
                 if not complete:
-                    self._set(sid, status="queued", error="", progress=0.0, avail=0,
-                              stage=f"Falló: se reintenta solo ({n + 1} de {TRIES})")
+                    self._mark(sid, status="queued", error="", progress=0.0, avail=0,
+                               stage=f"Falló: se reintenta solo ({n + 1} de {TRIES})")
                 if full:  # sigue en la cola: mientras espera se preparan los que vienen atrás
                     self._not_before[sid] = time.time() + wait
                 if broken:
@@ -585,7 +701,7 @@ class Pipeline:
                     return False
                 log.info("Tema %s: reintento %s de %s en %s s", sid, n + 1, TRIES, wait)
                 if not full:
-                    threading.Timer(wait, self._retry, (job, sid, kw)).start()
+                    self._later(wait, job, sid, kw)
                 return False
             self._tries.pop(str(sid), None)
             self._save_tries()
@@ -594,16 +710,44 @@ class Pipeline:
                     self.order.remove(sid)
                 self._not_before.pop(sid, None)
             if complete:
-                # falló un retoque, pero el tema está entero: se puede cantar igual
-                self._set(sid, status="ready", progress=1.0, stage="Lista", error="", avail=0, done=1)
+                # falló un retoque, pero se puede cantar igual (si le faltan los instrumentos, se prueba de nuevo al abrir)
+                whole = self.is_complete(sid)
+                self._mark(sid, status="ready", progress=1.0, error="", avail=0, done=int(whole),
+                           stage="Lista" if whole else "Faltó separar los instrumentos")
                 what = "rehacer la letra" if job == "lyrics" else "terminar de separar los instrumentos"
                 self.notify({"type": "notice", "text": f"No se pudo {what}: {_friendly(e)}"})
             else:
-                self._set(sid, status="error", error=_friendly(e) if no_disk else f"No se pudo después de {TRIES} intentos: {_friendly(e)}",
-                          stage="Error", avail=0)
+                self._mark(sid, status="error", error=_friendly(e) if no_disk else f"No se pudo después de {TRIES} intentos: {_friendly(e)}",
+                           stage="Error", avail=0)
             if broken:
                 threading.Timer(1.5, lambda: os._exit(3)).start()
             return False
+
+    def _outage(self, job: str, sid: int, kw: dict, complete: bool, what: str, wait: float, text: str) -> None:
+        """No es culpa del tema: no le gasta intentos. Espera la cola y sigue sola cuando se arregla."""
+        log.info("Tema %s: %s", sid, text)
+        if job in SHORT:
+            self._later(wait, job, sid, kw)
+            return
+        with self._lock:
+            self._until[what] = time.time() + wait
+            self._not_before[sid] = time.time() + wait + 5  # primero prueba el que sigue, por si era solo este
+        self._mark(sid, stage=text, **({} if complete else {"status": "queued", "error": "", "progress": 0.0, "avail": 0}))
+
+    def _mark(self, sid: int, **fields: Any) -> None:
+        """_set para cuando algo ya anda mal: con el disco lleno tampoco se puede escribir la base, y la pantalla se
+        tiene que enterar igual."""
+        try:
+            self._set(sid, **fields)
+        except Exception:  # noqa: BLE001
+            log.exception("No se pudo anotar el estado del tema %s", sid)
+            if song := self.db.get_song(sid):
+                self.notify({"type": "song", "song": {**song, **fields}})
+
+    def _later(self, wait: float, job: str, sid: int, kw: dict) -> None:
+        t = threading.Timer(wait, self._retry, (job, sid, kw))
+        t.daemon = True
+        t.start()
 
     def _retry(self, job: str, sid: int, kw: dict) -> None:
         if self.db.get_song(sid):
@@ -677,8 +821,8 @@ class Pipeline:
                 self._import(sid, song, d)
             else:
                 self._download(sid, song, d)
-        elif not own_file and not video_file(d) and read_json(d / "meta.json").get("wants_video"):
-            self._video.submit(self._get_video, sid, song["url"], d)  # se había cortado a la mitad
+        else:
+            self._bring_video(sid, song, d)  # por si se había cortado a la mitad
 
     def _import(self, sid: int, song: dict, d: Path) -> None:
         from .localfile import import_file
@@ -688,7 +832,7 @@ class Pipeline:
             raise RuntimeError("Falta el archivo subido: volvé a subirlo")
         self._set(sid, status="downloading", stage="Leyendo el archivo", error="", progress=0.05)
         opts = song.get("options") or {}
-        meta = import_file(src, d, song["url"][5:], opts.get("_title", ""), opts.get("_artist", ""))
+        meta = import_file(src, d, song["url"][5:], opts.get("_title", ""), opts.get("_artist", ""), video=False)
         self._set(sid, **{k: meta[k] for k in ("title", "artist", "track", "duration")},
                   thumbnail=f"/media/{sid}/cover.jpg" if meta.get("has_cover") else "")
         self._find_lyrics(sid, meta["artist"], meta["track"], meta["duration"])
@@ -696,7 +840,10 @@ class Pipeline:
         if not song.get("genre"):
             self._side.submit(self._get_genre, sid, meta["artist"], meta["track"])
         write_json(d / "meta.json", {k: (str(v) if isinstance(v, Path) else v) for k, v in meta.items()})
-        src.unlink(missing_ok=True)
+        if meta.get("wants_video"):
+            self._bring_video(sid, song, d)
+        else:
+            src.unlink(missing_ok=True)
 
     def _download(self, sid: int, song: dict, d: Path) -> None:
         say = self._say(sid, 0.02, 0.2)
@@ -713,7 +860,7 @@ class Pipeline:
                       duration=meta["duration"], stage="Bajando el audio", progress=0.03)
             self._find_lyrics(sid, meta["artist"], meta["track"], meta["duration"])
             self._find_sheet(sid, meta["artist"], meta["track"])
-            self._video.submit(self._get_video, sid, song["url"], d)
+            self._bring_video(sid, song, d, True)
             self._side.submit(self._get_cover, sid, meta["youtube_id"], d)
             if not now.get("genre"):
                 self._side.submit(self._get_genre, sid, meta["artist"], meta["track"])
@@ -730,15 +877,49 @@ class Pipeline:
         if g and not (self.db.get_song(sid) or {}).get("genre"):
             self._set(sid, genre=g)
 
+    # ---- video de fondo: nunca se lo espera ----
+    def _bring_video(self, sid: int, song: dict, d: Path, wanted: bool = False) -> None:
+        """Trae el video si falta: el de YouTube, o el del archivo propio (que está en source.*). Tres intentos entre
+        todas las veces que se abra la app: hay videos que ya no existen."""
+        if not wanted:
+            meta = read_json(d / "meta.json") if (d / "meta.json").exists() else {}
+            wanted = bool(meta.get("wants_video")) and meta.get("video_tries", 0) < 3 and not video_file(d)
+        with self._lock:
+            if not wanted or sid in self._videos:
+                return
+            self._videos.add(sid)
+        self._video.submit(self._get_video, sid, song["url"], d)
+
     def _get_video(self, sid: int, url: str, d: Path) -> None:
         try:
-            youtube.download_video(url, d, self.s.max_height)
+            if url.startswith("file:"):
+                self._own_video(sid, d)
+            else:
+                youtube.download_video(url, d, self.s.max_height)
             if self.db.get_song(sid):
                 self._set(sid)  # avisa que ya hay video
             else:
                 shutil.rmtree(d, ignore_errors=True)
         except Exception as e:  # noqa: BLE001 - sin video se canta igual, con el fondo animado
-            log.warning("No se pudo bajar el video de %s: %s", sid, e)
+            log.warning("No se pudo traer el video de %s: %s", sid, e)
+            p = d / "meta.json"
+            if p.exists() and not _outside(e):
+                meta = read_json(p)
+                write_json(p, {**meta, "video_tries": meta.get("video_tries", 0) + 1})
+        finally:
+            self._videos.discard(sid)
+
+    def _own_video(self, sid: int, d: Path) -> None:
+        """Pasar un video del iPhone a un formato liviano tarda más que preparar el tema: va aparte, y el original se
+        borra recién cuando terminó (si se cierra la app a la mitad, se empieza de nuevo)."""
+        from .localfile import import_video
+
+        src = next(iter(d.glob("source.*")), None)
+        if src and not video_file(d) and not import_video(src, d, lambda: self.db.get_song(sid) is not None) \
+                and self.db.get_song(sid):
+            raise RuntimeError("ffmpeg no pudo con el video del archivo")
+        if src:
+            src.unlink(missing_ok=True)
 
     def _get_cover(self, sid: int, vid: str, d: Path) -> None:
         if youtube.download_cover(vid, d) and self.db.get_song(sid):
@@ -785,28 +966,37 @@ class Pipeline:
             raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
         return daw.export(self.s.song_dir(sid), self.daw_root(), song, midi=midi, sampler=sampler, say=say)
 
-    def export_mix(self, sid: int, mix: dict[str, Any], key: int, tempo: float, fmt: str = "mp3") -> Path:
+    def export_mix(self, sid: int, mix: dict[str, Any], key: int, tempo: float, fmt: str = "mp3",
+                   cents: int = 0) -> Path:
+        """La mezcla en un archivo, en el tono, la velocidad y la afinación pedidos. Las pistas cambiadas se hacen solo
+        para esto (la app las cambia al vuelo) y se borran al terminar."""
         from . import mezcla
-        from .variants import make_variant, normalize
 
         song = self.db.get_song(sid)
         d = self.s.song_dir(sid)
         if not song or not has_stems(d / "stems"):
             raise RuntimeError("Todavía se están separando los instrumentos: probá cuando termine de prepararse")
-        key, tempo = normalize(key, tempo)
+        key, tempo = variants.normalize(key, tempo)
         root = self.out_root("mix")  # antes de trabajar: si el disco no está, se avisa enseguida
-        folder = d / make_variant(d / "stems", key, tempo)
-        return mezcla.export(folder, root, song["artist"],
-                             song["track"] or song["title"], mix, key, tempo, fmt)
+        with self._mixing:
+            use = mezcla.audible([p.stem for p in (d / "stems").glob("*.flac")], mix)
+            folder = d / variants.make_variant(d / "stems", key, tempo, cents=cents, only=use)
+            try:
+                return mezcla.export(folder, root, song["artist"], song["track"] or song["title"], mix, key, tempo, fmt,
+                                     cents)
+            finally:
+                if folder != d / "stems":
+                    shutil.rmtree(folder, ignore_errors=True)
 
     def save_chord_edits(self, sid: int, ed: dict[str, Any]) -> None:
         from . import correcciones as C
 
         d = self.s.song_dir(sid)
-        if ed:
-            write_json(d / C.EDITS, ed)
-        else:
-            (d / C.EDITS).unlink(missing_ok=True)
+        with self._edits:
+            if ed:
+                write_json(d / C.EDITS, ed)
+            else:
+                (d / C.EDITS).unlink(missing_ok=True)
         self._bump(sid, bpm=(C.load(d) or {}).get("bpm") or 0)
 
     def _auto_daw(self, sid: int) -> None:
@@ -823,21 +1013,24 @@ class Pipeline:
     def _search_lyrics(self, artist: str, track: str, duration: float) -> dict | None:
         from . import lyrics as L
 
+        cand = None
         try:
             cand = L.search_lrclib(artist, track, duration)
-        except Exception as e:  # noqa: BLE001 - sin internet se sigue con Whisper
+        except L.LyricsDown:
+            raise  # no es que no tenga letra: no se pudo preguntar
+        except Exception as e:  # noqa: BLE001 - se sigue con Whisper
             log.warning("LRCLIB falló: %s", e)
-            cand = None
-        if not cand:
-            self._side.submit(self._warm_whisper)  # la va a tener que escribir la IA: se carga mientras se separa
+        finally:
+            if not cand:
+                self._side.submit(self._warm_whisper)  # la va a tener que escribir la IA: se carga mientras se separa
         return cand
 
     def _warm_whisper(self) -> None:
         try:
-            from .align import load_whisper
+            from .align import load_whisper, whisper_here
             from .gpu import gpu
 
-            if gpu.ensure("whisper", wait=0):
+            if whisper_here(self.s.whisper_model) and gpu.ensure("whisper", wait=0):
                 load_whisper(self.s.whisper_model, self.s.device)
         except Exception:  # noqa: BLE001
             log.warning("No se pudo precargar Whisper")
@@ -845,7 +1038,10 @@ class Pipeline:
     def _found(self, sid: int, song: dict) -> dict | None:
         if sid not in self._lyrics:
             self._find_lyrics(sid, song["artist"], song["track"], song["duration"])
-        return self._lyrics[sid].result(timeout=90)
+        try:
+            return self._lyrics[sid].result(timeout=90)
+        finally:
+            self._lyrics.pop(sid, None)  # la próxima vez que la pidan se busca de nuevo
 
     # ---- 2) GPU: lo que se espera para cantar ----
     def voice(self, sid: int) -> None:
@@ -903,6 +1099,9 @@ class Pipeline:
                 say(done / total, "Separando la voz")
                 if done >= total or avail < state["next"] or not can_start(avail, dur, speed):
                     return
+                fut = self._lyrics.get(sid)
+                if fut is not None and not fut.done():
+                    return  # la letra está por llegar: se prueba en la próxima ventana, no dentro de 16 s
                 state["next"] = avail + 16  # si todavía no alcanza, se vuelve a probar con más voz
                 if draft.extend(voice, done):
                     state["open"] = True
@@ -961,17 +1160,32 @@ class Pipeline:
                 return
             self._chord_want[sid] = want
             self._chord_q.put((0 if urgent or url or offline else 1, next(self._n), sid, want))
-            if self._chord_thread is None:
-                self._chord_thread = threading.Thread(target=self._chord_loop, name="karaoke-acordes", daemon=True)
-                self._chord_thread.start()
+            self._chord_on()
+
+    def _chord_on(self) -> None:  # con el candado tomado
+        if self._chord_thread is None:
+            self._chord_thread = threading.Thread(target=self._chord_loop, name="karaoke-acordes", daemon=True)
+            self._chord_thread.start()
+
+    def _busy(self) -> bool:
+        """¿Alguien canta o ensaya, hay algo por preparar o pausaron todo (para jugar, por ejemplo)?"""
+        busy = self.hold_all or self.current is not None or self.singing() or self._next_song()[0] is not None
+        if busy:
+            self._busy_at = time.time()
+        return busy
 
     def _chord_loop(self) -> None:
         low_priority()
         while True:
-            item = self._chord_q.get()
+            try:
+                item = self._chord_q.get(timeout=3 if self._chores else 60)
+            except queue.Empty:
+                if self._chores and not self._busy() and time.time() - self._busy_at > SETTLE:
+                    self._chore(self._chores.pop(0))
+                continue
             prio, _, sid, want = item
-            if prio and (self.current is not None or self._next_song()[0] is not None):  # sin take: solo mira
-                # lo de fondo (temas viejos sin acordes) espera a que la cola de preparación esté quieta
+            if prio and self._busy():
+                # lo de fondo (temas viejos sin acordes) espera a que esté todo quieto
                 self._chord_q.put(item)
                 time.sleep(3)
                 continue
@@ -986,34 +1200,126 @@ class Pipeline:
                         del self._chord_want[sid]
 
     def _chords(self, sid: int, url: str = "", offline: bool = False, sheet: dict | None = None) -> dict | None:
-        from . import acordes, correcciones
+        from . import acordes
 
         try:
             song = self.db.get_song(sid)
             d = self.s.song_dir(sid)
             if not song or not has_stems(d / "stems"):
                 return None
-            lyrics = (read_json(d / "lyrics.json") or {}).get("lines") or [] if (d / "lyrics.json").exists() else []
             if url:
                 sheet = acordes.sheet_from_url(url)
                 if not sheet:
                     raise RuntimeError("No se pudo leer ese cifrado")
-            data = acordes.analyze(d, song["artist"], song["track"] or song["title"], lyrics, sheet,
+            data = acordes.analyze(d, song["artist"], song["track"] or song["title"], self._lines(d), sheet,
                                    online=not offline and self.pref("chords_online", True))
-            write_json(d / "acordes.json", data)
-            self._bump(sid, chords="web" if data["sheet"] else "audio",
-                       bpm=(correcciones.load(d) or data)["bpm"], song_key=data["key"])
+            self._save_chords(sid, d, data)
             if url:
                 self.notify({"type": "notice", "text": f"Acordes nuevos: {song['track'] or song['title']}"})
-            return data
         except Exception as e:  # noqa: BLE001 - sin acordes se puede cantar igual
             log.warning("No se pudieron sacar los acordes de %s: %s", sid, e)
-            if self.db.get_song(sid):
+            if self.db.get_song(sid) and not (self.s.song_dir(sid) / "acordes.json").exists():  # si no, valen los que tenía
                 self._set(sid, chords="none")
             if url:
                 self.notify({"type": "notice", "text": f"No se pudieron sacar los acordes: {_friendly(e)}"})
             return None
+        self._save_hits(sid, d)
+        return data
 
+    @staticmethod
+    def _lines(d: Path) -> list[dict]:
+        return (read_json(d / "lyrics.json") or {}).get("lines") or [] if (d / "lyrics.json").exists() else []
+
+    def _save_chords(self, sid: int, d: Path, new: dict) -> None:
+        """Guarda un análisis. Lo que el músico corrigió sobre el anterior (y las partes que marcó para repetir) se
+        lleva a los tiempos del nuevo."""
+        from . import acordes, correcciones as C
+
+        fields: dict[str, Any] = {}
+        with self._edits:
+            old = C.read_json(d / "acordes.json")
+            if old and old.get("bpm"):
+                old["bpm"] = C.real_bpm(old.get("beats") or [], float(old["bpm"]))
+                if (d / C.EDITS).exists():
+                    write_json(d / C.EDITS, acordes.move_edits(C.read_edits(d), old, new))
+                opts = (self.db.get_song(sid) or {}).get("options") or {}
+                if opts.get("loops"):
+                    fields["options"] = {**opts, "loops": acordes.move_loops(opts["loops"], old, new)}
+            write_json(d / "acordes.json", new)
+        self._bump(sid, chords="web" if new["sheet"] else "audio", bpm=(C.load(d) or new)["bpm"], song_key=new["key"],
+                   **fields)
+
+    def _save_hits(self, sid: int, d: Path) -> None:
+        """toques.json: lo que hacen el bajo y la batería, para verlo venir en el ensayo."""
+        from . import toques
+
+        if _version(d / "toques.json") >= toques.VERSION:
+            return
+        try:
+            write_json(d / "toques.json", toques.analyze(d / "stems"))
+            self._bump(sid)
+        except Exception as e:  # noqa: BLE001 - un extra
+            log.warning("No se pudieron sacar las notas del bajo y los golpes de %s: %s", sid, e)
+
+    # ---- con la app quieta: poner al día los temas de antes ----
+    def _chore(self, sid: int) -> None:
+        """Lo que quedó pendiente en un tema ya listo. Va de a un tema, una vez por arranque, sin nadie en el escenario
+        y sin que figure como que se está preparando."""
+        try:
+            song = self.db.get_song(sid)
+            d = self.s.song_dir(sid)
+            if not song or not has_stems(d / "stems"):
+                return
+            if self._mixing.acquire(blocking=False):  # si se está exportando una mezcla, sus pistas de paso están ahí
+                try:
+                    variants.drop(d / "stems")
+                finally:
+                    self._mixing.release()
+            self._bring_video(sid, song, d)
+            self._ask_lyrics_again(sid, song, d)
+            if not self._refresh(sid, d):
+                self._chores.append(sid)  # alguien subió al escenario mientras tanto: después
+        except Exception:  # noqa: BLE001 - el tema queda como estaba, que se puede cantar
+            log.exception("No se pudo poner al día el tema %s", sid)
+
+    def _ask_lyrics_again(self, sid: int, song: dict, d: Path) -> None:
+        """La letra la escribió la IA porque no se pudo consultar en internet: se pregunta de nuevo."""
+        from . import lyrics as L
+
+        if not self._by_ear(d):
+            return
+        try:
+            cand = L.search_lrclib(song["artist"], song["track"], song["duration"])
+        except L.LyricsDown:
+            return  # sigue sin contestar: la próxima vez que se abra la app
+        if cand:
+            self._put("lyrics", sid, {"auto": True})
+        elif data := self._by_ear(d):
+            del data["lrclib_down"]
+            write_json(d / "lyrics.json", data)
+
+    @staticmethod
+    def _by_ear(d: Path) -> dict | None:
+        """La letra, si es la que escribió la IA a falta de internet y nadie la corrigió a mano."""
+        data = read_json(d / "lyrics.json") if (d / "lyrics.json").exists() else {}
+        return data if data.get("lrclib_down") and not data.get("edited") else None
+
+    def _refresh(self, sid: int, d: Path) -> bool:
+        """Los acordes, el pulso y los toques medidos con una versión vieja, de nuevo: sin internet (con el cifrado que
+        ya tenía) y con las correcciones del músico en su lugar. False = hay que dejarlo para después."""
+        from . import acordes, toques
+
+        if 0 <= _version(d / "acordes.json") < acordes.VERSION:
+            new = acordes.again(d, read_json(d / "acordes.json"), self._lines(d))
+            if self.singing():
+                return False
+            if self.db.get_song(sid):
+                self._save_chords(sid, d, new)
+        if _version(d / "acordes.json") >= 0 and _version(d / "toques.json") < toques.VERSION:
+            if self.singing():
+                return False
+            self._save_hits(sid, d)
+        return True
 
     def backing(self, sid: int) -> None:
         from . import separate
@@ -1021,6 +1327,8 @@ class Pipeline:
         stems = self.s.song_dir(sid) / "stems"
         if not (stems / "vocals.flac").exists():
             raise RuntimeError("Primero tiene que terminar la separación de la voz")
+        if has_backing(stems):
+            return
         separate.separate_backing(self.s, stems, self._say(sid, 0.0, 0.98))
         self._make_pitch(sid)
         self._set(sid, status="ready", progress=1.0, stage="Lista")
@@ -1057,23 +1365,43 @@ class Pipeline:
                     log.info("Tema %s: sin lugar en la placa para los coros", sid)
             shutil.rmtree(new / "live", ignore_errors=True)
             self._check(sid)
-            _swap_stems(new, stems)
+            with self._mixing:
+                _swap_stems(new, stems)
         finally:
             shutil.rmtree(new, ignore_errors=True)
+        (d / "toques.json").unlink(missing_ok=True)  # salían de las pistas viejas: se sacan de nuevo con la app quieta
+        with self._lock:
+            self._chores.insert(0, sid)
+            self._chord_on()
         self._make_pitch(sid)
         self._bump(sid, status="ready", progress=1.0, stage="Lista", error="")
         self.notify({"type": "notice", "text": f"Separado de nuevo: {self.db.get_song(sid)['track'] or 'el tema'}"})
 
-    def redo_lyrics(self, sid: int, **kw: Any) -> None:
+    def redo_lyrics(self, sid: int, auto: bool = False, **kw: Any) -> None:
+        """auto: nadie la pidió (ver _ask_lyrics_again), así que no puede pisar una letra corregida a mano."""
+        from .lyrics import LyricsDown
+
+        d = self.s.song_dir(sid)
+        if auto and not self._by_ear(d):  # la corrigieron mientras esperaba su turno
+            return
         self._set(sid, stage="Buscando la letra de nuevo", progress=0.5)
-        self.make_lyrics(sid, **kw)
+        try:
+            text = ""
+            if self.make_lyrics(sid, keep=(lambda: not self._by_ear(d)) if auto else None, **kw):
+                self.db.update_song(sid, lyrics_offset=0)  # el corrimiento a mano era para la letra anterior
+                text = f"Letra nueva lista: {self.db.get_song(sid)['track']}"
+        except LyricsDown:
+            text = "No se pudo consultar las letras en internet: quedó la que había. Probá de nuevo en un rato."
         self._set(sid, status="ready", progress=1.0, stage="Lista", error="")
-        self.notify({"type": "notice", "text": f"Letra nueva lista: {self.db.get_song(sid)['track']}"})
+        if text:
+            self.notify({"type": "notice", "text": text})
 
     # ---- letra definitiva ----
     def make_lyrics(self, sid: int, artist: str | None = None, track: str | None = None, text: str | None = None,
-                    transcribe_only: bool = False, voice16: np.ndarray | None = None) -> dict[str, Any]:
-        """Consigue la letra, la alinea con la voz y guarda lyrics.json. `text` = letra pegada a mano."""
+                    transcribe_only: bool = False, voice16: np.ndarray | None = None,
+                    keep: Callable[[], bool] | None = None) -> dict[str, Any] | None:
+        """Consigue la letra, la alinea con la voz y guarda lyrics.json. `text` = letra pegada a mano. `keep` = se
+        pregunta antes de guardar: si da que sí, queda la que había (None)."""
         from . import ctc
         from . import lyrics as L
         from .align import align_lyrics, lines_from_ctc, lines_from_words, lyrics_match_ratio, transcribe
@@ -1090,7 +1418,7 @@ class Pipeline:
         song_end = song["duration"] or len(voice16) / 16000
 
         lines: list[dict[str, Any]] = []
-        synced, source, cand = False, "", None
+        synced, source, cand, down = False, "", None, False
         if text and text.strip():
             parsed = L.parse_lrc(text)
             if parsed:
@@ -1098,7 +1426,12 @@ class Pipeline:
             else:
                 lines, source = [{"start": None, "text": t} for t in L.plain_lines(text)], "manual"
         elif not transcribe_only:
-            cand = self._search_lyrics(artist, track, song_end) if renamed else self._found(sid, song)
+            try:
+                cand = self._search_lyrics(artist, track, song_end) if renamed else self._found(sid, song)
+            except L.LyricsDown:
+                if (d / "lyrics.json").exists() and not read_json(d / "lyrics.json").get("partial"):
+                    raise  # ya tiene letra: no se la cambia por una de oído porque se cortó internet
+                down = True  # sale con la de la IA, y se vuelve a preguntar cuando se pueda
             if cand:
                 lines, synced = L.lines_from_lrclib(cand)
                 source = "lrclib-synced" if synced else "lrclib-plain"
@@ -1109,7 +1442,7 @@ class Pipeline:
         def listen() -> tuple[list[dict[str, Any]], str]:
             nonlocal heard
             if heard is None:
-                heard = transcribe(voice16, self.s.whisper_model, None, None, self.s.device)
+                heard = transcribe(voice16, self.s.whisper_model, None, None, self.s.device, self._say(sid, 0.62, 0.75))
             return heard
 
         em = None
@@ -1140,7 +1473,6 @@ class Pipeline:
                 info = {"lrclib_rejected": True}
         language = L.guess_language(" ".join(ln["text"] for ln in lines)) if lines else ""
         if not lines:
-            self._say(sid, 0.65, 0.75)(0.1, "La IA está escuchando la letra")
             words, language = listen()
             by_ear = lines_from_words(words)
             lines, source = [{"start": ln["start"], "text": ln["text"]} for ln in by_ear], "whisper"
@@ -1151,6 +1483,10 @@ class Pipeline:
             info.update(more, method="whisper")
         data = {"source": source, "language": language, "artist": artist, "track": track,
                 "lrclib_id": cand.get("id") if cand else None, "align": info, "lines": out}
+        if down:
+            data["lrclib_down"] = True
+        if keep and keep():
+            return None
         write_json(d / "lyrics.json", data)
         self._bump(sid, lyrics_source=source, language=language or "", duet=0)
         return data
@@ -1165,9 +1501,23 @@ def _disk_full(e: BaseException) -> bool:
         or "no space left on device" in str(e).lower()
 
 
-def _friendly(e: Exception) -> str:
-    import re
+def _version(p: Path) -> int:
+    """La versión del análisis guardado en ese archivo; -1 si no hay."""
+    try:
+        return int(read_json(p).get("version") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return -1
 
+
+def _no_net(low: str) -> bool:
+    return any(x in low for x in ("getaddrinfo", "connection", "failed to resolve", "timed out", "unreachable"))
+
+
+# Las carpetas de un archivo, con el nombre del usuario adentro: el mensaje también lo ven los celulares. Los enlaces no.
+FOLDERS = re.compile(r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]+|(?<![\w:/.])/(?=\S)|[^\s\\/:'"]+\\+)(?:[^\\/:*?"<>|\n]+[\\/]+)+""")
+
+
+def _friendly(e: Exception) -> str:
     if _disk_full(e):
         return "No queda lugar en el disco. Borrá temas o archivos que no uses y tocá Reintentar."
 
@@ -1180,7 +1530,7 @@ def _friendly(e: Exception) -> str:
     if "sign in to confirm" in low:
         return "YouTube pide iniciar sesión para este video (restricción de edad o de país)."
     if "out of memory" in low:
-        return "La placa de video se quedó sin memoria. Probá con el modo de separación 'rapida'."
-    if "getaddrinfo" in low or "connection" in low:
+        return "La placa de video se quedó sin memoria. Cerrá juegos y otros programas que la usen y tocá Reintentar."
+    if _no_net(low):
         return "Sin conexión a internet."
-    return msg[:300]
+    return FOLDERS.sub("", msg)[:300]

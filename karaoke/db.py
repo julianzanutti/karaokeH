@@ -1,12 +1,13 @@
-"""Base de datos SQLite: canciones, jugadores, favoritos y puntajes."""
+"""Base de datos SQLite: canciones, jugadores, favoritos, puntajes, listas de temas y lo que se practicó."""
 from __future__ import annotations
 
+import datetime
 import json
 import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS songs (
@@ -48,6 +49,31 @@ CREATE TABLE IF NOT EXISTS scores (
     score INTEGER NOT NULL,
     created_at REAL NOT NULL
 );
+-- 4.0: listas de temas (un ensayo, un show, una fiesta). key y tempo vacíos = como esté el tema
+CREATE TABLE IF NOT EXISTS lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS list_songs (
+    list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL,
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    key INTEGER,
+    tempo REAL,
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (list_id, pos)
+);
+-- 4.0: cuánto se practicó cada tema, por día (el día de esta PC) y por instrumento
+CREATE TABLE IF NOT EXISTS practice (
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    instrument TEXT NOT NULL DEFAULT '',
+    seconds REAL NOT NULL DEFAULT 0,
+    tempo REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (song_id, day, instrument)
+);
 """
 
 # Columnas agregadas en la 2.0: se suman solas a una base de la 1.0 (no se borra nada).
@@ -69,6 +95,9 @@ MIGRATIONS = {
     },
     "players": {
         "avatar": "TEXT NOT NULL DEFAULT ''",
+        # 4.0: la nota más grave y la más aguda que canta (MIDI); 0 = todavía no se sabe
+        "lo": "REAL NOT NULL DEFAULT 0",
+        "hi": "REAL NOT NULL DEFAULT 0",
     },
     "scores": {
         "mode": "TEXT NOT NULL DEFAULT 'solo'",
@@ -83,6 +112,9 @@ SONG_FIELDS = {
     "lyrics_source", "lyrics_offset", "language", "favorite", "play_count", "last_played", "youtube_id",
     "options", "duet", "source", "avail", "done", "rev", "chords", "bpm", "song_key", "genre",
 }
+# lo que se practicó de cada tema (sale del índice: con 1000 temas y dos meses de práctica suma 30 ms a la lista)
+PRACTICED = """COALESCE((SELECT SUM(seconds) FROM practice WHERE song_id = s.id), 0) AS practice_s,
+               COALESCE((SELECT MAX(day) FROM practice WHERE song_id = s.id), '') AS practice_last"""
 PLAYER_COLORS = ["#ff3d7f", "#3dd6ff", "#ffd23d", "#5dff9b", "#b43dff", "#ff8a3d", "#3dffb4", "#ff3df2"]
 AVATARS = ["🎤", "🎸", "🥁", "🎹", "🎷", "🦊", "🐱", "🐸", "🦄", "🐙", "👽", "🤖", "🔥", "⭐", "🌈", "💎"]
 
@@ -105,6 +137,9 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
+        # Con FULL cada avance de un tema esperaba al disco con el candado tomado, y por ese mismo candado pasa la sala
+        # (y detrás la voz de los celulares). Con WAL no hay riesgo de romper la base: un corte de luz pierde lo último.
+        self.conn.execute("PRAGMA synchronous = NORMAL")
         self.conn.executescript(SCHEMA)
         self._migrate()
         self.conn.commit()
@@ -124,6 +159,12 @@ class DB:
     def _q(self, sql: str, args: tuple = ()) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    def _many(self, *steps: tuple[str, list[tuple]]) -> None:
+        """Varios cambios juntos: o quedan todos o ninguno."""
+        with self._lock, self.conn:
+            for sql, rows in steps:
+                self.conn.executemany(sql, rows)
 
     def _x(self, sql: str, args: tuple = ()) -> int:
         with self._lock:
@@ -145,8 +186,13 @@ class DB:
         return sid, True
 
     def get_song(self, song_id: int) -> dict[str, Any] | None:
-        rows = self._q("SELECT * FROM songs WHERE id = ?", (song_id,))
-        return _song_out(rows[0]) if rows else None
+        return self.get_songs([song_id]).get(song_id)
+
+    def get_songs(self, ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+        """Varios temas de una (la cola de la noche puede tener una lista entera): {id: tema}."""
+        ids = tuple(ids)
+        rows = self._q(f"SELECT s.*, {PRACTICED} FROM songs s WHERE s.id IN ({', '.join('?' * len(ids))})", ids) if ids else []
+        return {r["id"]: _song_out(r) for r in rows}
 
     def update_song(self, song_id: int, **fields: Any) -> None:
         bad = set(fields) - SONG_FIELDS
@@ -164,7 +210,7 @@ class DB:
 
     def list_songs(self, query: str = "", player_id: int | None = None, only_ready: bool = False,
                    favorites_only: bool = False) -> list[dict[str, Any]]:
-        sql = "SELECT s.*, " + (
+        sql = f"SELECT s.*, {PRACTICED}, " + (
             "EXISTS(SELECT 1 FROM favorites f WHERE f.song_id = s.id AND f.player_id = ?) AS my_favorite"
             if player_id else "0 AS my_favorite"
         ) + """, (SELECT MAX(score) FROM scores sc WHERE sc.song_id = s.id) AS best_score,
@@ -246,12 +292,22 @@ class DB:
     # ---- puntajes ----
     def add_score(self, song_id: int, player_id: int | None, score: int, mode: str = "solo",
                   difficulty: str = "normal", perf: str = "", details: dict[str, Any] | None = None) -> int:
+        if player_id and details:
+            self._heard(player_id, details.get("lo"), details.get("hi"))
         return self._x(
             "INSERT INTO scores (song_id, player_id, score, mode, difficulty, perf, details, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (song_id, player_id, int(score), mode, difficulty, perf, json.dumps(details or {}, ensure_ascii=False),
              time.time()),
         )
+
+    def _heard(self, player_id: int, lo: Any, hi: Any) -> None:
+        """El registro del que canta se va acomodando de a poco: un tema raro no lo cambia de golpe."""
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lo, hi)) or not 20 <= lo < hi <= 100:
+            return
+        self._x("""UPDATE players SET lo = ROUND(CASE WHEN hi > 0 THEN 0.7 * lo + 0.3 * ? ELSE ? END, 2),
+                   hi = ROUND(CASE WHEN hi > 0 THEN 0.7 * hi + 0.3 * ? ELSE ? END, 2) WHERE id = ?""",
+                (lo, lo, hi, hi, player_id))
 
     def best_score(self, song_id: int) -> int:
         rows = self._q("SELECT MAX(score) AS m FROM scores WHERE song_id = ?", (song_id,))
@@ -281,3 +337,57 @@ class DB:
                WHERE sc.created_at >= ? ORDER BY sc.created_at DESC LIMIT ?""",
             (since, limit),
         )
+
+    # ---- listas de temas ----
+    def lists(self, list_id: int | None = None) -> list[dict[str, Any]]:
+        """Las listas con sus temas en orden; primero la que se tocó último."""
+        with self._lock:
+            out = self._q("SELECT id, name, updated_at FROM lists WHERE ?1 IS NULL OR id = ?1"
+                          " ORDER BY updated_at DESC, id DESC", (list_id,))
+            songs = self._q("SELECT list_id, song_id, key, tempo, note FROM list_songs WHERE ?1 IS NULL OR list_id = ?1"
+                            " ORDER BY list_id, pos", (list_id,))
+        by_id: dict[int, dict[str, Any]] = {x["id"]: {**x, "songs": []} for x in out}
+        for r in songs:
+            by_id[r.pop("list_id")]["songs"].append(r)
+        return list(by_id.values())
+
+    def get_list(self, list_id: int) -> dict[str, Any] | None:
+        return next(iter(self.lists(list_id)), None)
+
+    def add_list(self, name: str, songs: list[dict[str, Any]]) -> dict[str, Any]:
+        now = time.time()
+        lid = self._x("INSERT INTO lists (name, created_at, updated_at) VALUES (?, ?, ?)", (name, now, now))
+        return self.update_list(lid, songs=songs)
+
+    def update_list(self, list_id: int, name: str | None = None, songs: list[dict[str, Any]] | None = None
+                    ) -> dict[str, Any] | None:
+        """songs reemplaza el orden entero. Los temas que ya no están en el catálogo se saltean."""
+        steps: list[tuple[str, list[tuple]]] = [("UPDATE lists SET updated_at = ? WHERE id = ?", [(time.time(), list_id)])]
+        if name is not None:
+            steps.append(("UPDATE lists SET name = ? WHERE id = ?", [(name, list_id)]))
+        if songs is not None:
+            steps.append(("DELETE FROM list_songs WHERE list_id = ?", [(list_id,)]))
+            steps.append(("""INSERT INTO list_songs (list_id, pos, song_id, key, tempo, note)
+                             SELECT ?, ?, id, ?, ?, ? FROM songs WHERE id = ?""",
+                          [(list_id, i, x["key"], x["tempo"], x["note"], x["song_id"]) for i, x in enumerate(songs)]))
+        self._many(*steps)
+        return self.get_list(list_id)
+
+    def delete_list(self, list_id: int) -> None:
+        self._x("DELETE FROM lists WHERE id = ?", (list_id,))
+
+    # ---- práctica ----
+    def add_practice(self, song_id: int, seconds: float, instrument: str = "", tempo: float = 1.0, day: str = "") -> None:
+        """Suma al día de hoy; de la velocidad queda la más alta a la que se llegó."""
+        self._x("""INSERT INTO practice (song_id, day, instrument, seconds, tempo) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (song_id, day, instrument) DO UPDATE
+                   SET seconds = seconds + excluded.seconds, tempo = MAX(tempo, excluded.tempo)""",
+                (song_id, day or datetime.date.today().isoformat(), instrument, seconds, tempo))
+
+    def practice(self, days: int = 30) -> dict[str, Any]:
+        """Lo practicado en los últimos días (hoy incluido): por día, por tema y en total."""
+        since = ((datetime.date.today() - datetime.timedelta(days=days - 1)).isoformat(),)
+        by_day = self._q("SELECT day, SUM(seconds) AS seconds FROM practice WHERE day >= ? GROUP BY day ORDER BY day", since)
+        songs = self._q("""SELECT song_id, SUM(seconds) AS seconds, MAX(day) AS last, MAX(tempo) AS tempo FROM practice
+                           WHERE day >= ? GROUP BY song_id ORDER BY seconds DESC""", since)
+        return {"days": by_day, "songs": songs, "total": sum(d["seconds"] for d in by_day)}

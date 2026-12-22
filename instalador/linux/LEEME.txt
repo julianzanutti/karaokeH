@@ -1,0 +1,52 @@
+KaraokeH para Linux (en prueba)
+
+Está en prueba: se arma y se abre en computadoras de GitHub con Ubuntu, Debian, Fedora y Arch, pero todavía no la usó
+nadie en una PC de verdad. Si algo no anda, contalo en https://github.com/julianzanutti/karaokeH/issues
+
+QUÉ HACE FALTA
+- PC de 64 bits con Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 o más nuevo, o Arch y parecidos.
+- Placa NVIDIA GTX 900 o más nueva, con el driver de NVIDIA instalado (525 o más nuevo; en Ubuntu y Mint:
+  "Controladores adicionales"). Sin placa NVIDIA, o con AMD o Intel, anda con el procesador: preparar cada tema tarda
+  mucho más.
+- Entre 4 y 12 GB libres en el disco, según la placa.
+
+INSTALAR
+1. Descomprimí KaraokeH-Linux.tar.gz (clic derecho > Extraer).
+2. Abrí una terminal en la carpeta KaraokeH que aparece (clic derecho > Abrir en una terminal) y escribí:
+
+     bash instalar.sh
+
+   No pide contraseña: se instala solo para tu usuario. Si a tu sistema le falta algo, te muestra el comando para
+   instalarlo (son los de más abajo).
+3. Abrí KaraokeH desde el menú de aplicaciones. La primera vez baja lo que le toca a tu PC (entre 2 y 6 GB): se hace una
+   sola vez y, si se corta, sigue desde donde quedó.
+
+Después se actualiza desde la app (Ajustes > Esta PC).
+
+SI TE PIDE PAQUETES
+Ubuntu, Mint, Debian:
+  sudo apt install libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1 libsm6 libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1 libopengl0 libglib2.0-0 libdbus-1-3 libfontconfig1 libpulse0 fonts-noto-color-emoji
+
+Fedora:
+  sudo dnf install xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 libX11-xcb libSM libwayland-client libwayland-cursor libwayland-egl libglvnd-egl libglvnd-glx libglvnd-opengl mesa-dri-drivers glib2 dbus-libs fontconfig pulseaudio-libs google-noto-color-emoji-fonts
+
+Arch, Manjaro:
+  sudo pacman -S --needed xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 libsm wayland libglvnd mesa glib2 dbus fontconfig libpulse noto-fonts-emoji
+
+COSAS QUE PUEDEN PASAR
+- Se abre pero tarda mucho en preparar un tema y tenés placa NVIDIA: seguramente faltaba el driver. Instalalo, reiniciá, y
+  elegí "Reparar KaraokeH" (clic derecho en el ícono) o corré: karaokeh --reparar
+- El celular no encuentra a la PC: si usás un firewall, dejá pasar los puertos 8765 y 8767. Con ufw:
+  sudo ufw allow 8765:8767/tcp
+- La voz se escucha con demora: anda mejor con PipeWire, que ya viene en Ubuntu 22.10, Mint 22, Fedora y Debian 12. Los
+  micrófonos Bluetooth siempre demoran: mejor por cable, o un celular.
+- Los mandos andan solos, por cable o Bluetooth. La luz del mando de PlayStation necesita el paquete steam-devices (en
+  Arch, game-devices-udev).
+
+DÓNDE QUEDA CADA COSA
+- La app: ~/.local/lib/karaokeh
+- Tus temas, puntajes y los modelos de IA: ~/.local/share/KaraokeH
+
+DESINSTALAR
+  bash ~/.local/lib/karaokeh/desinstalar.sh
+Pregunta antes de borrar los temas; si no le decís que sí, quedan.

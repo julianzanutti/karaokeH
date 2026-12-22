@@ -1,12 +1,13 @@
 // KaraokeH: motor de sonido nativo.
 //
-//   pistas (FLAC o PCM que va creciendo) ─► mezcla con perillas ─┐
-//   avance del tema, sonidos de menú ─────────────────────────────┤
+//   pistas (FLAC o PCM que va creciendo) ─► perillas ─► tono y velocidad (estirar.h) ─┐
+//   avance del tema, sonidos de menú ───────────────────────────────────────────────┤
 //   micrófonos (WASAPI) y celulares ─► paso alto ─► filtro de ruido + afinador ─► bus de voces
-//        bus ─► anti-acople ─► limitador ─► retorno + eco ─────────┴─► limitador final ─► parlantes
+//        bus ─► anti-acople ─► limitador ─► retorno + eco ──────────────────────────┴─► limitador final ─► parlantes
+//        (y, si se graba: la música y las voces por separado, a un archivo)
 //
-// Hilos: el de audio (no reserva memoria ni espera a nadie), uno de análisis (nota de cada voz, acoples, espectro)
-// y uno de carga (disco). La app (Python) llama a las funciones ke_* desde un solo hilo.
+// Hilos: el de audio (no reserva memoria ni espera a nadie), uno de análisis (nota de cada voz, acoples, espectro),
+// uno de carga (disco) y, mientras se graba, uno que escribe. La app (Python) llama a las funciones ke_* desde un solo hilo.
 #define NOMINMAX
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
@@ -29,6 +30,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "estirar.h"
 
 #ifdef _WIN32
 #define API extern "C" __declspec(dllexport)
@@ -435,8 +438,11 @@ struct Track {
     int knob = 0;
     std::vector<int16_t> pcm;  // estéreo a la frecuencia de salida (reservado entero de entrada)
 };
+enum { VOICES, BAND, KIT, PARTS };  // grupos que se estiran juntos: voz y coros, bajo y resto, batería
 struct Bank {
     std::vector<std::unique_ptr<Track>> tracks;
+    Hits hits[PARTS];           // dónde hay ataques (se buscan después de cargar)
+    atomic<bool> hitsReady{false};
     int64_t total = 0;          // cuadros del tema entero
     atomic<int64_t> avail{0};   // cuadros listos
     atomic<bool> cancel{false}, failed{false}, ready{false};
@@ -456,8 +462,42 @@ struct Synth {  // un sonido de menú
     int n = 0;
 };
 
+// Lo que se toca y se canta, a un archivo: música y voces por separado (así después se acomoda el volumen de cada una y
+// se corrige la demora del micrófono). El hilo de audio deja las muestras en una cola y otro hilo las escribe.
+struct Recorder {
+    static const uint64_t N = 1u << 19;  // unos 2,7 s de margen por si el disco se distrae
+    std::vector<float> q;
+    atomic<bool> on{false};
+    atomic<uint64_t> w{0}, r{0};
+    uint64_t head = 0;
+    atomic<int64_t> lost{0};
+    std::thread th;
+    FILE* f = nullptr;
+    int64_t frames = 0;
+    inline void put(float a, float b, float c, float d) {
+        if (head + 4 - r.load(std::memory_order_relaxed) > N) { lost++; return; }
+        float* p = &q[head & (N - 1)];
+        p[0] = a; p[1] = b; p[2] = c; p[3] = d;
+        head += 4;
+    }
+    void drain() {
+        int16_t buf[4096];
+        uint64_t a = r.load(), z = w.load(std::memory_order_acquire);
+        while (a < z) {
+            int k = (int)std::min<uint64_t>(4096, z - a);
+            for (int i = 0; i < k; i++) buf[i] = (int16_t)lrintf(clampf(q[(a + i) & (N - 1)] * 0.7f, -1, 1) * 32767.f);
+            fwrite(buf, 2, (size_t)k, f);
+            a += k;
+            frames += k / 4;
+            r.store(a);
+        }
+    }
+};
+
 enum { GUIDE, BACKING, DRUMS, BASS, OTHER, KNOBS };
+static const int PART_OF[KNOBS] = {VOICES, VOICES, KIT, BAND, BAND};
 static const int MAXV = 12, NOTCH = 8, BANDS = 24;
+static const double NOWHERE = -1e15;
 
 struct Engine {
     ma_context ctx{};
@@ -474,8 +514,33 @@ struct Engine {
     Resampler rs;
 
     atomic<bool> playing{false}, ended{false}, waiting{false};
-    atomic<int64_t> pos{0}, seekTo{-1}, cbPos{0};
+    atomic<double> pos{0}, seekTo{NOWHERE}, cbPos{0};  // lugar del tema, en muestras
     atomic<double> cbTime{0};
+    // cuenta previa: el tema avanza mudo (solo los golpes) desde un poco antes hasta `mute`; de ahí en más suena
+    atomic<double> seekMute{NOWHERE};
+    double mute = NOWHERE;
+    // repetir una parte: lo hace el motor, muestra por muestra, así ninguna vuelta llega tarde
+    atomic<double> loopA{0}, loopB{0}, loopRoll{0}, lapTempo{0};
+    atomic<int> laps{0};
+    atomic<bool> ask{false}, rolling{false};  // ask: una vuelta suena, la otra se calla
+    float hush = 1;
+    std::vector<float> heard, joinBuf;
+    std::vector<float> tail;  // lo que venía sonando, para fundirlo al saltar
+    int tailAt = 0, tailN = 0;
+    // metrónomo
+    struct Beats { std::vector<double> t; std::vector<uint8_t> kind; };  // kind: 0 pulso, 1 el "uno", 2 corchea
+    atomic<Beats*> beats{nullptr};
+    atomic<bool> metroOn{false}, eighths{false};
+    struct ClickSound { atomic<float> hi{1760}, lo{1175}, dur{0.045f}, gain{0.22f}, vol{0.7f}; atomic<int> shape{0}; } click;
+    // tono y velocidad en vivo
+    atomic<double> tempo{1}, pitch{1};
+    Lane lanes[PARTS];
+    Group sung, kit;     // lo que cambia de tono y la batería
+    Reader reader;
+    float warp = 0;      // 0 = las pistas tal cual, 1 = estiradas; en el medio, fundido
+    int64_t plain = 0;   // por dónde va la lectura tal cual mientras dura ese fundido
+    bool warpFresh = true;
+    std::vector<float> wbuf, mus;
     float trans = 0;  // fundido de pausa/arranque
     atomic<float> knob[KNOBS], master{1};
     float cur[KNOBS] = {1, 1, 1, 1, 1}, curMaster = 1;
@@ -508,7 +573,8 @@ struct Engine {
     atomic<int> clipToken{0};
     atomic<float> clipVol{0.5f};
 
-    Synth syn[48];
+    Recorder rec;
+    Synth syn[48], clk[12];  // los golpes del metrónomo van aparte: suenan aunque los menús estén mudos
     ma_spinlock synLock = 0;
     atomic<float> sfxVol{0.3f};
 
@@ -549,20 +615,188 @@ static void mixBank(Engine& e, Bank* b, int64_t pos, float* out, int n, float g0
     }
 }
 
-static void render(Engine& e, float* out, int n) {
-    memset(out, 0, (size_t)n * 8);
-    // ---- música
+// Un pedazo de un grupo de pistas, ya mezclado: lo que lee el que estira
+struct PartSource {
+    Engine& e;
+    Bank *b, *old;
+    float fade;
+    void add(Bank* k, float w, int part, int64_t start, int n, float* l, float* r) {
+        if (!k || w <= 0) return;
+        int64_t end = std::min<int64_t>(k->total, k->avail.load(std::memory_order_acquire));
+        int from = (int)std::max<int64_t>(0, -start), to = (int)std::min<int64_t>(n, end - start);
+        for (auto& t : k->tracks) {
+            float g = e.cur[t->knob];
+            if (PART_OF[t->knob] != part || g < 1e-4f) continue;
+            g *= w / 32768.f;
+            const int16_t* p = t->pcm.data() + start * 2;
+            for (int i = from; i < to; i++) { l[i] += p[2 * i] * g; r[i] += p[2 * i + 1] * g; }
+        }
+    }
+    void operator()(int part, int64_t start, int n, float* l, float* r) {
+        memset(l, 0, (size_t)n * 4);
+        memset(r, 0, (size_t)n * 4);
+        add(b, old ? fade : 1.f, part, start, n, l, r);
+        add(old, 1 - fade, part, start, n, l, r);
+    }
+};
+
+static void mixWarped(Engine& e, Bank* b, double pos, double tempo, double pitch, float* out, int n, float g0, float g1) {
+    e.wbuf.resize(std::max<size_t>(e.wbuf.size(), (size_t)n * 2));
+    float* w = e.wbuf.data();
+    memset(w, 0, (size_t)n * 8);
+    PartSource src{e, b, e.bankFade < 1 ? e.old.load() : nullptr, e.bankFade};
+    bool ready = b->hitsReady.load(std::memory_order_acquire);
+    auto hits = [&](int part) { return ready ? &b->hits[part] : (const Hits*)nullptr; };
+    if (e.warpFresh) { e.sung.reset(); e.kit.reset(); e.warpFresh = false; }
+    e.sung.pull(w, n, pos, tempo, pitch, src, hits, e.reader);
+    e.kit.pull(w, n, pos, tempo, 1.0, src, hits, e.reader);
+    for (int i = 0; i < n; i++) {
+        float g = g0 + (g1 - g0) * i / n;
+        out[2 * i] += w[2 * i] * g;
+        out[2 * i + 1] += w[2 * i + 1] * g;
+    }
+    const int K = 512, k = std::min(n, K);  // lo último que sonó, para empalmar cuando se vuelve a neutro
+    e.heard.resize(K);
+    std::move(e.heard.begin() + k, e.heard.end(), e.heard.begin());
+    for (int i = 0; i < k; i++) e.heard[(size_t)(K - k + i)] = w[2 * (n - k + i)] + w[2 * (n - k + i) + 1];
+}
+
+// Volver a la pista tal cual: se busca, a pocas milésimas, el lugar donde las ondas coinciden, así el fundido no se apaga
+static int64_t joinPlain(Engine& e, Bank* b, int64_t at) {
+    const int N = 512, R = 288;
+    if (at < N + R || (int)e.heard.size() < N) return at;
+    std::vector<float>& t = e.joinBuf;
+    t.assign((size_t)(N + 2 * R) * 2, 0.f);
+    mixBank(e, b, at - N - R, t.data(), N + 2 * R, 1, 1);
+    double best = -1e30;
+    int lag = 0;
+    for (int d = 0; d <= 2 * R; d++) {
+        double c = 0, w = 1e-9;
+        for (int i = 0; i < N; i++) {
+            float y = t[2 * (size_t)(d + i)] + t[2 * (size_t)(d + i) + 1];
+            c += e.heard[(size_t)i] * y;
+            w += y * y;
+        }
+        c /= std::sqrt(w);
+        if (c > best) { best = c; lag = d; }
+    }
+    return at + lag - R;
+}
+
+// Antes de saltar a otro lado se guarda un pedacito de lo que venía: se funde con lo nuevo y no hay clic
+static void takeTail(Engine& e, Bank* b) {
+    const int N = 512;
+    e.tailN = 0;
+    if (!b || e.trans <= 0) return;
+    e.tail.assign((size_t)N * 2, 0.f);
+    double pos = e.pos.load(), tempo = e.tempo.load(), pitch = e.pitch.load();
+    float g = e.trans * e.hush;
+    if (e.warp > 0) mixWarped(e, b, pos, tempo, pitch, e.tail.data(), N, g * e.warp, g * e.warp);
+    if (e.warp < 1) mixBank(e, b, e.warp > 0 ? e.plain : std::max<int64_t>(0, (int64_t)pos), e.tail.data(), N, g * (1 - e.warp), g * (1 - e.warp));
+    e.tailN = N;
+    e.tailAt = 0;
+}
+
+// Saltos y vueltas. Devuelve cuántas muestras se pueden generar sin que haya otro salto en el medio.
+static int transport(Engine& e, int n) {
     if (!e.old.load()) if (Bank* nb = e.next.exchange(nullptr)) {  // llegaron las pistas definitivas: fundido corto
         e.bankFade = 0;
         e.old = e.bank.exchange(nb);
     }
     Bank* b = e.bank.load();
-    int64_t sk = e.seekTo.exchange(-1);
-    if (sk >= 0) { e.pos = sk; e.trans = 0; e.ended = false; }
-    int64_t pos = e.pos.load();
-    bool play = e.playing.load() && b;
-    if (play && pos >= b->avail.load() && pos < b->total) { e.waiting = true; play = false; e.trans = 0; }
+    double sk = e.seekTo.exchange(NOWHERE);
+    if (sk > NOWHERE) {
+        if (e.playing) takeTail(e, b);
+        e.pos = sk;
+        e.mute = e.seekMute.load();
+        e.trans = 0;
+        e.ended = false;
+        e.warpFresh = true;
+    }
+    if (!b || !e.playing) return n;
+    double tempo = e.tempo.load(), pos = e.pos.load(), a = e.loopA.load(), z = std::min(e.loopB.load(), (double)b->total);
+    const double lead = 0.014 * e.sr;  // se salta apenas antes, así el golpe del comienzo suena entero
+    if (z > a && pos >= z - lead - 0.5 && pos <= z - lead + 512 * tempo) {
+        takeTail(e, b);
+        if (double t = e.lapTempo.exchange(0); t > 0) e.tempo = tempo = t;
+        double roll = e.loopRoll.load();
+        e.laps++;
+        e.mute = roll > 0 ? a - lead : NOWHERE;
+        pos = a - lead - roll;  // con cuenta, el primer golpe cae justo donde estaba el final de la parte
+        e.pos = pos;
+        e.trans = 0;
+        e.hush = e.ask && (e.laps & 1) ? 0.f : 1.f;
+        e.warpFresh = true;
+    }
+    double next = n;
+    if (z > a && z - lead > pos) next = std::min(next, std::ceil((z - lead - pos) / tempo));
+    if (e.mute > pos) next = std::min(next, std::ceil((e.mute - pos) / tempo));
+    return std::max(1, (int)next);
+}
+
+static void runSynth(Engine& e, Synth& s, float* out, int n, float vol) {
+    for (int i = 0; i < n; i++) {
+        double t = s.t - s.at;
+        s.t += 1 / e.sr;
+        if (t < 0) continue;
+        if (t >= s.dur) { s.on = false; break; }
+        float a, env;
+        if (s.noise) {
+            s.seed = s.seed * 1664525u + 1013904223u;
+            if (s.slide > 0 && (s.n++ & 31) == 0) s.bp.bandpass(e.sr, s.freq * std::pow(s.slide, t / s.dur), s.att);
+            a = s.bp.run((float)(int32_t)s.seed / 2147483648.f);
+            env = s.gain * std::pow(0.0001f / s.gain, (float)(t / s.dur));
+        } else {
+            double f = s.slide > 0 ? s.freq * std::pow(s.slide, t / s.dur) : s.freq;
+            s.ph += f / e.sr;
+            s.ph -= std::floor(s.ph);
+            float p = (float)s.ph;
+            a = s.type == 0 ? std::sin((float)(2 * PI) * p) : s.type == 1 ? 4 * std::abs(p - 0.5f) - 1 : (p < 0.5f ? 1.f : -1.f);
+            env = t < s.att ? s.gain * (float)(t / s.att)
+                            : s.gain * std::pow(0.0001f / s.gain, (float)((t - s.att) / (s.dur - s.att)));
+        }
+        a *= env * vol;
+        out[2 * i] += a;
+        out[2 * i + 1] += a;
+    }
+}
+
+// Los golpes que caen en este bloque: se leen del pulso del tema, así van clavados a la música a cualquier velocidad
+static void metronome(Engine& e, double pos, double tempo, int n) {
+    Engine::Beats* m = e.beats.load(std::memory_order_acquire);
+    bool roll = pos < e.mute, on = e.metroOn.load() || e.hush < 0.5f;
+    if (!m || (!roll && !on)) return;
+    double z = pos + n * tempo - 0.5;
+    for (size_t i = (size_t)(std::lower_bound(m->t.begin(), m->t.end(), pos - 0.5) - m->t.begin()); i < m->t.size() && m->t[i] < z; i++) {
+        int kind = m->kind[i];
+        if (kind == 2 && (roll || !e.eighths)) continue;
+        for (auto& s : e.clk) {
+            if (s.on) continue;
+            s = Synth();
+            s.on = true;
+            s.type = e.click.shape;
+            s.freq = kind == 1 ? e.click.hi : e.click.lo;
+            s.dur = e.click.dur;
+            s.gain = e.click.gain * (kind == 2 ? 0.4f : 1.f);
+            s.att = 0.001;
+            s.at = std::max(0.0, (m->t[i] - pos) / tempo / e.sr);
+            break;
+        }
+    }
+}
+
+static void render(Engine& e, float* out, int n) {
+    memset(out, 0, (size_t)n * 8);
+    // ---- música
+    Bank* b = e.bank.load();
+    double pos = e.pos.load(), tempo = e.tempo.load(), pitch = e.pitch.load();
+    bool moved = std::abs(tempo - 1) > 1e-6 || std::abs(pitch - 1) > 1e-6;
+    bool play = e.playing.load() && b, roll = play && pos < e.mute - 0.5;
+    if (play && pos + (moved ? 8192 : 0) >= (double)b->avail.load() && b->avail.load() < b->total) { e.waiting = true; play = roll = false; e.trans = 0; }
     else e.waiting = false;
+    e.rolling = roll;
+    if (play) metronome(e, pos, tempo, n);
+    if (roll) { play = false; e.trans = 0; }
     float tw = play ? 1.f : 0.f, t0 = e.trans;
     float dt = n / (float)(0.012 * e.sr);
     float t1 = tw > t0 ? std::min(tw, t0 + dt) : std::max(tw, t0 - dt);
@@ -570,15 +804,40 @@ static void render(Engine& e, float* out, int n) {
     e.cbTime.store(nowSec());
     if (b && (t0 > 0 || t1 > 0)) {
         float f0 = e.bankFade, f1 = std::min(1.f, f0 + n / (float)(0.04 * e.sr));
-        mixBank(e, b, pos, out, n, t0 * f0, t1 * f1);
-        if (Bank* o = e.old.load(); o && f0 < 1) mixBank(e, o, pos, out, n, t0 * (1 - f0), t1 * (1 - f1));
+        float goal = moved ? 1.f : 0.f;
+        if (t0 <= 0) e.warp = goal;  // arrancando desde el silencio no hace falta fundir
+        if (e.warp == 1 && goal == 0) pos = (double)(e.plain = joinPlain(e, b, (int64_t)pos));
+        else if (e.warp == goal) e.plain = (int64_t)pos;
+        else if (e.warp == 0) e.warpFresh = true;
+        float hz = e.ask && (e.laps & 1) ? 0.f : 1.f, h0 = e.hush, h1 = h0 + (hz - h0) * std::min(1.f, n / (float)(0.01 * e.sr));
+        e.hush = h1;
+        float a0 = t0 * h0, a1 = t1 * h1;
+        // dos tonos distintos a la vez se pelean: si cambia el tono, el fundido es más corto
+        float w0 = e.warp, dw = n / (float)((std::abs(pitch - 1) > 1e-6 ? 0.010 : 0.025) * e.sr);
+        float w1 = goal > w0 ? std::min(goal, w0 + dw) : std::max(goal, w0 - dw);
+        if (w0 < 1 || w1 < 1) {
+            mixBank(e, b, e.plain, out, n, a0 * f0 * (1 - w0), a1 * f1 * (1 - w1));
+            if (Bank* o = e.old.load(); o && f0 < 1) mixBank(e, o, e.plain, out, n, a0 * (1 - f0) * (1 - w0), a1 * (1 - f1) * (1 - w1));
+            e.plain += n;
+        }
+        if (w0 > 0 || w1 > 0) mixWarped(e, b, pos, tempo, pitch, out, n, a0 * w0, a1 * w1);
+        e.warp = w1;
         e.bankFade = f1;
-        pos += n;
-        if (pos >= b->total) { pos = b->total; if (e.playing) { e.playing = false; e.ended = true; } }
+        pos += n * tempo;
+        if (pos >= b->total) { pos = (double)b->total; if (e.playing) { e.playing = false; e.ended = true; } }
         e.pos = pos;
+    } else if (roll) e.pos = pos + n * tempo;
+    if (e.tailN > e.tailAt) {
+        for (int i = 0; i < n && e.tailAt < e.tailN; i++, e.tailAt++) {
+            float g = 1.f - (float)e.tailAt / e.tailN;
+            out[2 * i] += e.tail[2 * e.tailAt] * g;
+            out[2 * i + 1] += e.tail[2 * e.tailAt + 1] * g;
+        }
     }
     e.trans = t1;
     for (int k = 0; k < KNOBS; k++) e.cur[k] += (e.knob[k].load() - e.cur[k]) * std::min(1.f, n / (0.03f * (float)e.sr));
+    bool rec = e.rec.on.load(std::memory_order_acquire) && t1 > 0;
+    if (rec) { e.mus.resize(std::max<size_t>(e.mus.size(), (size_t)n * 2)); memcpy(e.mus.data(), out, (size_t)n * 8); }
     float m0 = e.curMaster;
     e.curMaster += (e.master.load() - e.curMaster) * std::min(1.f, n / (0.03f * (float)e.sr));
     float en = 0;
@@ -637,45 +896,23 @@ static void render(Engine& e, float* out, int n) {
         e.busHist[(hw + i) & (Engine::FFTN - 1)] = x;
         e.curMon += (mw - e.curMon) * kM;
         e.curWet += (ww - e.curWet) * kM;
-        x *= e.curMon;
         float l, r;
         e.rev.run(x, l, r);
-        out[2 * i] += x + l * e.curWet;
-        out[2 * i + 1] += x + r * e.curWet;
+        l = x + l * e.curWet;
+        r = x + r * e.curWet;
+        if (rec) e.rec.put(e.mus[2 * i], e.mus[2 * i + 1], l, r);
+        out[2 * i] += l * e.curMon;
+        out[2 * i + 1] += r * e.curMon;
     }
+    if (rec) e.rec.w.store(e.rec.head, std::memory_order_release);
 
     // ---- sonidos de menú
     if (float sv = e.sfxVol.load(); sv > 0) {
         ma_spinlock_lock(&e.synLock);
-        for (auto& s : e.syn) {
-            if (!s.on) continue;
-            for (int i = 0; i < n; i++) {
-                double t = s.t - s.at;
-                s.t += 1 / e.sr;
-                if (t < 0) continue;
-                if (t >= s.dur) { s.on = false; break; }
-                float a, env;
-                if (s.noise) {
-                    s.seed = s.seed * 1664525u + 1013904223u;
-                    if (s.slide > 0 && (s.n++ & 31) == 0) s.bp.bandpass(e.sr, s.freq * std::pow(s.slide, t / s.dur), s.att);
-                    a = s.bp.run((float)(int32_t)s.seed / 2147483648.f);
-                    env = s.gain * std::pow(0.0001f / s.gain, (float)(t / s.dur));
-                } else {
-                    double f = s.slide > 0 ? s.freq * std::pow(s.slide, t / s.dur) : s.freq;
-                    s.ph += f / e.sr;
-                    s.ph -= std::floor(s.ph);
-                    float p = (float)s.ph;
-                    a = s.type == 0 ? std::sin((float)(2 * PI) * p) : s.type == 1 ? 4 * std::abs(p - 0.5f) - 1 : (p < 0.5f ? 1.f : -1.f);
-                    env = t < s.att ? s.gain * (float)(t / s.att)
-                                    : s.gain * std::pow(0.0001f / s.gain, (float)((t - s.att) / (s.dur - s.att)));
-                }
-                a *= env * sv;
-                out[2 * i] += a;
-                out[2 * i + 1] += a;
-            }
-        }
+        for (auto& s : e.syn) if (s.on) runSynth(e, s, out, n, sv);
         ma_spinlock_unlock(&e.synLock);
     }
+    for (auto& s : e.clk) if (s.on) runSynth(e, s, out, n, e.click.vol);
 
     // ---- salida
     for (int i = 0; i < n; i++) {
@@ -687,15 +924,17 @@ static void render(Engine& e, float* out, int n) {
     e.histW.store(hw + n);
 }
 
-static void onOutput(ma_device* d, void* out, const void*, ma_uint32 n) {
-    (void)d;
-    float* o = (float*)out;
-    while (n) {  // en bloques chicos: las perillas se mueven suaves
-        int k = (int)std::min<ma_uint32>(n, 256);
-        render(*E, o, k);
+static void pump(Engine& e, float* o, int n) {
+    while (n > 0) {  // en bloques chicos: las perillas se mueven suaves y los saltos caen en la muestra justa
+        int k = transport(e, std::min(n, 256));
+        render(e, o, k);
         o += k * 2;
         n -= k;
     }
+}
+static void onOutput(ma_device* d, void* out, const void*, ma_uint32 n) {
+    (void)d;
+    pump(*E, (float*)out, (int)n);
 }
 static void onNotify(const ma_device_notification* p) {
     if (p->type == ma_device_notification_type_stopped && E && !E->quit && p->pDevice == &E->out && E->outOk) E->lost = true;
@@ -898,6 +1137,20 @@ static void loadBank(Bank* b, std::vector<std::string> paths) {
     b->avail.store(mx, std::memory_order_release);
     b->progress = 1;
     b->ready = true;
+    // los ataques, para que al cambiar la velocidad no se desarmen (el tema ya puede sonar mientras tanto)
+    std::vector<float> mono;
+    for (int part = 0; part < PARTS && !b->cancel; part++) {
+        mono.assign((size_t)mx, 0.f);
+        bool any = false;
+        for (auto& t : b->tracks) {
+            if (PART_OF[t->knob] != part) continue;
+            any = true;
+            const int16_t* p = t->pcm.data();
+            for (int64_t i = 0; i < mx; i++) mono[(size_t)i] += (p[2 * i] + p[2 * i + 1]) * (0.5f / 32768.f);
+        }
+        if (any && !b->cancel) b->hits[part] = findHits(mono, E->sr, part == KIT ? 0.22f : 0.45f);
+    }
+    b->hitsReady.store(true, std::memory_order_release);
 }
 
 // Pistas que todavía se están separando: se lee lo que va apareciendo en los archivos PCM.
@@ -969,6 +1222,12 @@ static void setupRate(double sr) {
     e.vlim.setup(sr, 0.35f, 14, 0.002, 0.15);
     e.mlim.setup(sr, 0.89f, 60, 0.0005, 0.12);
     for (auto* v : e.voices) if (v) v->fx.setup(sr);
+    e.lanes[VOICES].setup(VOICES, 4096, sr, false, true);
+    e.lanes[BAND].setup(BAND, 4096, sr, false, false);
+    e.lanes[KIT].setup(KIT, 2048, sr, true, false);
+    e.sung.lanes = {&e.lanes[VOICES], &e.lanes[BAND]};
+    e.kit.lanes = {&e.lanes[KIT]};
+    e.warpFresh = true;
 }
 
 API int ke_init(void) {
@@ -1014,6 +1273,9 @@ API int ke_devices(int capture, char* out, int len) {
     return (int)n;
 }
 
+static Bank* pendingBank = nullptr;
+API void ke_beats(int n, const double* t, const uint8_t* kind);
+
 static void settle() {  // ya terminó el fundido: se puede soltar la pista anterior
     if (E->old.load() && E->bankFade.load() >= 1) freeBank(E->old.exchange(nullptr));
     sweep();
@@ -1026,6 +1288,8 @@ static void dropSong() {
     E->playing = false;
     E->ended = false;
     E->pos = 0;
+    E->loopB = 0;
+    E->lapTempo = 0;
 }
 
 API int ke_output(const char* id) {  // "" = la predeterminada de Windows (y la sigue si cambia)
@@ -1053,7 +1317,14 @@ API int ke_output(const char* id) {  // "" = la predeterminada de Windows (y la 
         if (ma_device_init(&E->ctx, &c, &E->out) != MA_SUCCESS) return -2;
         rate = 48000;
     }
-    if ((double)rate != E->sr) { dropSong(); sweep(true); setupRate(rate); }  // la app vuelve a cargar el tema
+    if ((double)rate != E->sr) {  // otra frecuencia: la app vuelve a cargar el tema
+        freeBank(pendingBank);  // lo que se esté cargando usa el conversor que se va a cambiar: se espera a que corte
+        pendingBank = nullptr;
+        dropSong();
+        ke_beats(0, nullptr, nullptr);
+        sweep(true);
+        setupRate(rate);
+    }
     E->latency = (double)(E->out.playback.internalPeriodSizeInFrames * E->out.playback.internalPeriods) / E->out.playback.internalSampleRate;
     E->lost = false;
     if (ma_device_start(&E->out) != MA_SUCCESS) { ma_device_uninit(&E->out); return -3; }
@@ -1064,10 +1335,12 @@ API int ke_lost(void) { return E && E->lost ? 1 : 0; }
 API double ke_latency(void) { return E->latency; }
 API int ke_rate(void) { return (int)E->sr; }
 
+API double ke_rec_stop(void);
 API void ke_shutdown(void) {
     if (!E) return;
     E->quit = true;
     E->analysis.join();
+    ke_rec_stop();
     if (E->outOk) { E->outOk = false; ma_device_uninit(&E->out); }
     for (auto*& c : E->caps) if (c) { ma_device_uninit(&c->dev); delete c; c = nullptr; }
     dropSong();
@@ -1075,6 +1348,7 @@ API void ke_shutdown(void) {
     if (E->ctxOk) ma_context_uninit(&E->ctx);
     for (auto* v : E->voices) delete v;
     delete E->clip.load();
+    delete E->beats.load();
     delete E;
     E = nullptr;
 }
@@ -1085,8 +1359,6 @@ static Bank* newBank(int n, const int* knobs) {
     for (int i = 0; i < n; i++) { b->tracks.push_back(std::make_unique<Track>()); b->tracks.back()->knob = knobs[i]; }
     return b;
 }
-static Bank* pendingBank = nullptr;
-
 // Carga pistas en segundo plano. Cuando están (ke_load_state = 1), ke_use las pone a sonar.
 API void ke_load(int n, const int* knobs, const char** paths) {
     sweep();
@@ -1131,25 +1403,64 @@ API double ke_available(void) { Bank* b = E->bank; return b ? b->avail / E->sr :
 API void ke_play(void) { E->ended = false; E->playing = true; }
 API void ke_pause(void) { E->playing = false; }
 API int ke_state(void) { settle(); return (E->playing ? 1 : 0) | (E->ended ? 2 : 0) | (E->waiting ? 4 : 0); }
-API void ke_seek(double t) {
+// Tono (en semitonos, con decimales) y velocidad (1 = la del tema). Cambia al instante, también mientras suena.
+API void ke_warp(double semitones, double tempo) {
+    E->pitch = std::abs(semitones) < 1e-3 ? 1.0 : std::pow(2.0, std::max(-12.0, std::min(12.0, semitones)) / 12);
+    E->tempo = std::abs(tempo - 1) < 1e-4 ? 1.0 : std::max(0.25, std::min(2.0, tempo));
+}
+// Va a `t`. Con roll > 0 arranca esos segundos antes, mudo y con los golpes del metrónomo: la cuenta previa.
+API void ke_seek(double t, double roll) {
     Bank* b = E->bank;
     if (!b) return;
-    int64_t p = (int64_t)(std::max(0.0, t) * E->sr);
-    p = std::min(p, std::max<int64_t>(0, b->total - (int64_t)(0.05 * E->sr)));
-    E->seekTo = p;
-    if (!E->outOk) { E->pos = p; }
-    E->cbPos = p;
+    double p = std::floor(std::max(0.0, t) * E->sr);
+    p = std::min(p, std::max(0.0, (double)b->total - 0.05 * E->sr));
+    double from = roll > 0 ? p - roll * E->sr : p;
+    E->seekMute = roll > 0 ? p - std::min(p, 0.014 * E->sr) : NOWHERE;
+    E->seekTo = from;
+    if (!E->outOk) { E->pos = from; }
+    E->cbPos = from;
+}
+// Repetir de a hasta b (b <= a = no repetir). roll: segundos de cuenta antes de cada vuelta. ask: una vuelta suena y la
+// otra se calla. Empieza a contar las vueltas de cero.
+API void ke_loop(double a, double b, double roll, int ask) {
+    E->loopB = 0;
+    E->loopA = a * E->sr;
+    E->loopRoll = roll * E->sr;
+    E->ask = ask != 0;
+    E->laps = 0;
+    E->lapTempo = 0;
+    if (b > a) E->loopB = b * E->sr;
+}
+API void ke_loop_roll(double roll) { E->loopRoll = roll * E->sr; }
+API void ke_lap_tempo(double t) { E->lapTempo = t; }  // la velocidad que toma en la próxima vuelta
+API int ke_laps(void) { return E->laps; }
+API double ke_tempo(void) { return E->tempo; }
+API int ke_rolling(void) { return E->rolling && E->playing ? 1 : 0; }
+API void ke_beats(int n, const double* t, const uint8_t* kind) {  // los pulsos del tema, en segundos y en orden
+    Engine::Beats* m = nullptr;
+    if (n > 0) {
+        m = new Engine::Beats();
+        m->t.resize(n);
+        for (int i = 0; i < n; i++) m->t[i] = t[i] * E->sr;
+        m->kind.assign(kind, kind + n);
+    }
+    Engine::Beats* prev = E->beats.exchange(m, std::memory_order_acq_rel);
+    if (prev) later([prev] { delete prev; });
+}
+API void ke_metro(int on, int eighths, float vol) { E->metroOn = on != 0; E->eighths = eighths != 0; E->click.vol = vol; }
+API void ke_metro_sound(float hi, float lo, float dur, int shape, float gain) {
+    E->click.hi = hi; E->click.lo = lo; E->click.dur = dur; E->click.shape = shape; E->click.gain = gain;
 }
 // Lo que se está escuchando en este instante (descuenta lo que todavía está en la placa)
 API double ke_position(void) {
-    int64_t sk = E->seekTo.load();
-    if (sk >= 0) return sk / E->sr;
+    double sk = E->seekTo.load();
+    if (sk > NOWHERE) return sk / E->sr;
     double p = E->cbPos.load() / E->sr;
     if (E->playing && !E->waiting) {
-        p += std::min(0.1, std::max(0.0, nowSec() - E->cbTime.load()));
-        p -= E->latency.load() + E->extraDelay.load();
+        double ago = E->latency.load() + E->extraDelay.load() - std::min(0.1, std::max(0.0, nowSec() - E->cbTime.load()));
+        p -= ago * E->tempo.load();
     }
-    return std::max(0.0, p);
+    return p;  // en la cuenta previa puede ser negativo
 }
 API void ke_delay(float s) { E->extraDelay = s; }  // demora de la tele
 API void ke_knob(int k, float v) { if (k >= 0 && k < KNOBS) E->knob[k] = std::max(0.f, v); }
@@ -1339,8 +1650,92 @@ API void ke_noise(float dur, float gain, float freq, float q, float at, float sw
     addSynth(s);
 }
 
+// ------------------------------------------------------------------ grabar
+API int ke_rec_start(const char* path) {  // PCM de 16 bits y 4 canales: música (izq, der) y voces (izq, der)
+    Recorder& r = E->rec;
+    if (r.on) return -1;
+#ifdef _WIN32
+    r.f = openUtf8(path, L"wb");
+#else
+    r.f = fopen(path, "wb");
+#endif
+    if (!r.f) return -2;
+    r.q.assign((size_t)Recorder::N, 0.f);
+    r.w = 0; r.r = 0; r.head = 0; r.frames = 0; r.lost = 0;
+    r.on.store(true, std::memory_order_release);
+    r.th = std::thread([&r] {
+        while (r.on) { r.drain(); std::this_thread::sleep_for(std::chrono::milliseconds(60)); }
+    });
+    return 0;
+}
+API double ke_rec_stop(void) {  // segundos grabados
+    Recorder& r = E->rec;
+    if (!r.on) return 0;
+    r.on = false;
+    r.th.join();
+    std::this_thread::sleep_for(std::chrono::milliseconds(12));  // que el hilo de audio termine el bloque
+    r.drain();
+    fclose(r.f);
+    r.f = nullptr;
+    r.q = std::vector<float>();
+    return r.frames / E->sr;
+}
+API double ke_rec_seconds(void) { return E->rec.on ? E->rec.frames / E->sr : 0; }
+
+// Afinador de instrumentos: nota MIDI de un micrófono con decimales, de Si0 (bajo de 5 cuerdas) a La5. -1 = no hay nota
+API double ke_tuner(int vi, float* level) {
+    *level = 0;
+    if (vi < 0 || vi >= MAXV || !E->vOn[vi]) return -1;
+    Voice& v = *E->voices[vi];
+    const int WINDOW = 8192;
+    uint64_t w = v.wr.load(std::memory_order_acquire);
+    if (w < WINDOW) return -1;
+    double sr = v.srcRate.load();
+    int dec = sr > 30000 ? 4 : 2, n = WINDOW / dec;
+    static std::vector<float> x, nsdf;
+    x.assign(n, 0.f);
+    float e = 0, lp1 = 0, lp2 = 0, k = 1 - std::exp(-(float)(2 * PI * 1400 / sr));
+    for (int i = 0; i < WINDOW; i++) {
+        float s = v.ring[(w - WINDOW + i) & (Voice::N - 1)];
+        e += s * s;
+        lp1 += k * (s - lp1);
+        lp2 += k * (lp1 - lp2);
+        if (i % dec == dec - 1) x[i / dec] = lp2;
+    }
+    *level = std::sqrt(e / WINDOW);
+    if (*level < 0.0015f) return -1;
+    double fs = sr / dec;
+    int lo = std::max(2, (int)(fs / 900)), hi = std::min(n / 2, (int)(fs / 28)), W = n - hi;
+    nsdf.assign(hi + 2, 0.f);
+    float mx = 0;
+    for (int lag = lo; lag <= hi; lag++) {
+        float ac = 0, en = 0;
+        for (int i = 0; i < W; i++) { float a = x[i], b = x[i + lag]; ac += a * b; en += a * a + b * b; }
+        nsdf[lag] = en > 0 ? 2 * ac / en : 0;
+        mx = std::max(mx, nsdf[lag]);
+    }
+    if (mx < 0.8f) return -1;
+    for (int lag = lo + 1; lag < hi; lag++) {
+        float c = nsdf[lag];
+        if (c > 0.93f * mx && c >= nsdf[lag - 1] && c >= nsdf[lag + 1]) {
+            float a = nsdf[lag - 1], b = nsdf[lag + 1], d = 2 * (a - 2 * c + b);
+            double T = lag + (std::abs(d) > 1e-9f ? (a - b) / d : 0);
+            // más fino: el mismo pico varios períodos más adelante, dividido por cuántos son
+            for (int m = 2; m * T < hi - 2; m++) {
+                int at = (int)std::lround(m * T), bi = at;
+                for (int j = std::max(lo + 1, at - 2); j <= std::min(hi - 1, at + 2); j++) if (nsdf[j] > nsdf[bi]) bi = j;
+                if (nsdf[bi] < 0.85f * mx || nsdf[bi] < nsdf[bi - 1] || nsdf[bi] < nsdf[bi + 1]) break;
+                float p = nsdf[bi - 1], q = nsdf[bi + 1], g = 2 * (p - 2 * nsdf[bi] + q);
+                T = (bi + (std::abs(g) > 1e-9f ? (p - q) / g : 0)) / m;
+            }
+            return 69 + 12 * std::log2(fs / T / 440);
+        }
+    }
+    return -1;
+}
+
 // Sin placa de sonido (pruebas): genera n cuadros como si los pidiera el hilo de audio.
 API void ke_render(float* out, int n) {
-    while (n > 0) { int k = std::min(n, 256); render(*E, out, k); out += k * 2; n -= k; }
+    pump(*E, out, n);
 }
 API void ke_test_analyze(void) { static Guard g; static int t = 0; analyze(*E, g, t); t += 3; }

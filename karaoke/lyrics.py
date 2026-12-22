@@ -7,14 +7,22 @@ Formato interno (lyrics.json):
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
+if TYPE_CHECKING:  # tarda 0,3 s en cargar y la pantalla, que usa norm(), no lo necesita
+    import httpx
 
 LRCLIB = "https://lrclib.net/api"
 USER_AGENT = "KaraokeH/3.0"
 TS = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
+AGAIN = 2.5  # segundos antes de volver a preguntar si LRCLIB no contestó
+BUDGET = 40.0  # pasado este tiempo no se hacen más preguntas (el tema está esperando la letra)
+
+
+class LyricsDown(RuntimeError):
+    """No se pudo preguntar (sin internet, o LRCLIB caído): no es lo mismo que "este tema no tiene letra"."""
 
 
 def parse_lrc(text: str) -> list[dict[str, Any]]:
@@ -66,10 +74,28 @@ def _score(cand: dict[str, Any], artist: str, track: str, duration: float) -> fl
     return sc
 
 
+def _ask(client: httpx.Client, q: dict[str, str]) -> list[dict[str, Any]] | None:
+    """Una pregunta a LRCLIB. None = no contestó (caído, demasiados pedidos, o un wifi que devuelve su propia página)."""
+    import httpx
+
+    try:
+        r = client.get(f"{LRCLIB}/search", params=q)
+        if r.status_code == 429 or r.status_code >= 500:
+            return None
+        got = r.json() if r.status_code == 200 else []
+    except (httpx.HTTPError, ValueError):
+        return None
+    return [c for c in got if isinstance(c, dict)] if isinstance(got, list) else []
+
+
 def search_lrclib(artist: str, track: str, duration: float = 0, client: httpx.Client | None = None
                   ) -> dict[str, Any] | None:
-    """Devuelve el mejor candidato de LRCLIB o None."""
+    """Devuelve el mejor candidato de LRCLIB o None si no la tiene. Si quedó alguna pregunta sin contestar y no apareció
+    nada, LyricsDown: quien llama decide si sigue sin letra o deja la que había."""
+    import httpx
+
     own = client is None
+    end = time.monotonic() + BUDGET
     client = client or httpx.Client(timeout=20, headers={"User-Agent": USER_AGENT}, follow_redirects=True)
     try:
         cands: list[dict[str, Any]] = []
@@ -79,21 +105,30 @@ def search_lrclib(artist: str, track: str, duration: float = 0, client: httpx.Cl
         if track:
             queries.append({"q": f"{artist} {track}".strip()})
             queries.append({"track_name": track})
-        for q in queries:
-            try:
-                r = client.get(f"{LRCLIB}/search", params=q)
-                if r.status_code == 200:
-                    cands += r.json() or []
-            except httpx.HTTPError:
-                continue
-            if any(_score(c, artist, track, duration) >= 8 for c in cands):
-                break
-        if not cands:
-            return None
-        best = max(cands, key=lambda c: _score(c, artist, track, duration))
-        if _score(best, artist, track, duration) < 2:
-            return None
-        return best
+
+        def score(c: dict[str, Any]) -> float:
+            return _score(c, artist, track, duration)
+
+        for again in (False, True):
+            if again:
+                time.sleep(AGAIN)
+            left = []  # lo que no contestó: se vuelve a preguntar una sola vez
+            for q in queries:
+                got = _ask(client, q) if time.monotonic() < end else None
+                if got is None:
+                    left.append(q)
+                    continue
+                cands += got
+                if any(score(c) >= 8 for c in cands):
+                    left = []
+                    break
+            best = max(cands, key=score, default=None)
+            if best and score(best) >= 2:
+                return best
+            if not left:
+                return None
+            queries = left
+        raise LyricsDown("No se pudo consultar las letras en internet")
     finally:
         if own:
             client.close()

@@ -257,8 +257,10 @@ $("#results").addEventListener("click", async (e) => {
 });
 $("#file").addEventListener("change", (e) => {
   const f = e.target.files[0];
-  if (!f) return;
-  if (!S.me) return askName();
+  e.target.value = ""; // así se puede volver a elegir el mismo
+  if (f) needMe(() => upload(f));
+});
+function upload(f) {
   const box = $("#upl");
   box.innerHTML = `<p class="hint">${esc(f.name)}</p><div class="bar"><i style="width:0"></i></div>`;
   const xhr = new XMLHttpRequest();
@@ -272,8 +274,7 @@ $("#file").addEventListener("change", (e) => {
   };
   xhr.onerror = () => (box.innerHTML = '<p class="hint">✕ Se cortó la conexión</p>');
   xhr.send(f);
-  e.target.value = "";
-});
+}
 
 // ---------- cola, ahora y ranking ----------
 function whoHtml(q) {
@@ -307,7 +308,7 @@ function renderRoom() {
   });
   $$("#presets button").forEach((b) => b.classList.toggle("on", b.dataset.preset === options.preset));
   $("#rank").innerHTML = ranking.length ? ranking.map((r, i) => `<div class="song rank">
-      <b class="pos">${["🥇", "🥈", "🥉"][i] || i + 1}</b><div class="txt"><div class="t" style="color:${r.color}">${esc(r.avatar || "")} ${esc(r.name)}</div><div class="a">${r.songs} temas · mejor ${r.best}</div></div><b>${r.total}</b></div>`).join("")
+      <b class="pos">${["🥇", "🥈", "🥉"][i] || i + 1}</b><div class="txt"><div class="t" style="color:${r.color}">${esc(r.avatar || "")} ${esc(r.name)}</div><div class="a">${r.songs} ${r.songs === 1 ? "tema" : "temas"} · mejor ${r.best}</div></div><b>${r.total}</b></div>`).join("")
     : '<div class="empty">Todavía no hay puntajes.</div>';
 }
 $("#queue").addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (b) room.send({ type: "dequeue", qid: Number(b.dataset.rm) }); });
@@ -338,13 +339,21 @@ const room = connectRoom((msg) => {
   if (msg.type === "room") {
     S.room = msg;
     renderRoom();
+  } else if (msg.type === "options") {
+    S.room.options = { ...S.room.options, ...msg.options };
+    renderRoom();
   } else if (msg.type === "song") {
     const i = S.songs.findIndex((s) => s.id === msg.song.id);
     if (i >= 0) {
-      const genreChanged = S.songs[i].genre !== msg.song.genre;
-      S.songs[i] = { ...S.songs[i], ...msg.song };
-      if (genreChanged) renderGenres();
-      renderSongs();
+      const old = S.songs[i], now = (S.songs[i] = { ...old, ...msg.song });
+      if (old.genre !== now.genre) renderGenres();
+      const row = $(`#songs [data-s="${now.id}"] .a`);
+      const same = ["status", "title", "track", "artist", "genre", "thumbnail", "rev", "best_score", "duet"].every((k) => old[k] === now[k]);
+      if (!same) renderSongs(); // un simple avance no rehace la lista: cambia el número y listo
+      else if (row && now.status !== "ready" && now.status !== "error") row.textContent = `${STATUS[now.status] || now.status} ${Math.round(now.progress * 100)}%`;
+      const queued = S.room.queue.filter((q) => q.song?.id === now.id);
+      for (const q of queued) q.song = { ...q.song, ...msg.song };
+      if (queued.length) renderRoom();
     } else {
       clearTimeout(songsTimer);
       songsTimer = setTimeout(loadSongs, 300);

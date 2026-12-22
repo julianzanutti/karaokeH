@@ -84,6 +84,11 @@ Dialog {
         clip: true; spacing: Theme.px(8)
         model: q.pv.items.filter(x => !x.current)
         boundsBehavior: Flickable.StopAtBounds
+        // cuando cambia la cantidad de temas la lista se arma de nuevo: vuelve a donde estaba
+        property real keep: 0
+        onContentYChanged: hold.restart()
+        onCountChanged: { hold.stop(); Qt.callLater(() => { lv.contentY = Math.max(0, Math.min(lv.keep, lv.contentHeight - lv.height)) }) }
+        Timer { id: hold; interval: 150; onTriggered: lv.keep = lv.contentY }
         delegate: Rectangle {
             id: row
             required property var modelData
@@ -104,7 +109,15 @@ Dialog {
         }
     }
 
+    // ---- pedidos sueltos sobre temas ya listos (separar coros, separar de nuevo): van cuando no queda ninguno nuevo
+    Row { visible: (q.pv.jobs || []).length > 0; spacing: Theme.px(14)
+        T { anchors.verticalCenter: parent.verticalCenter; size: 21; color: Theme.soft; width: Math.min(implicitWidth, Theme.px(900))
+            readonly property var j: q.pv.jobs || []
+            text: j.length ? "Después: " + j[0].text + " · " + (app.songInfo(j[0].song_id).title || "") + (j.length > 1 ? " y " + (j.length - 1) + " más" : "") : "" }
+        Mini { icon: 0xE711; text: "Olvidar"; onActivated: app.procAction("drop_jobs", 0) } }
+
     // ---- los que no se pudieron
+    Btn { visible: q.pv.errors.length > 1; size: 20; icon: 0xE72C; text: "Reintentar todos"; onActivated: app.procAction("retry_all", 0) }
     T { visible: q.pv.errors.length > 0; title: true; size: 28; color: Theme.bad
         text: "No se pudieron preparar" + (q.pv.errors.length > q.errMax ? " (" + q.errMax + " de " + q.pv.errors.length + ")" : "") }
     Repeater {

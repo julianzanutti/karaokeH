@@ -8,13 +8,13 @@ Page {
     property var d: null // letra, récords y dificultad del elegido
     property string filter: app.songs.filterName
     readonly property bool rehearse: app.appMode === "ensayo"
-    readonly property var filters: [["all", "Todas"], ["fav", "★ Favoritas"], ["duet", "Duetos"]].concat(rehearse ? [["chords", "🎸 Con acordes"]] : []).concat(app.wipCount ? [["wip", "En camino (" + app.wipCount + ")"]] : [])
+    readonly property var filters: [["all", "Todas"], ["fav", "★ Favoritas"], ["duet", "Duetos"]].concat(rehearse ? [["chords", "🎸 Con acordes"], ["learn", "📖 En estudio"]] : []).concat(app.wipCount ? [["wip", "En camino (" + app.wipCount + ")"]] : [])
     readonly property var gcolors: ({ "Cumbia": "#ff8a3d", "Cuarteto": "#ff3df2", "Romántica": "#ff3d7f", "Pop latino": "#3dd6ff", "Rock nacional": "#b43dff",
         "Rock": "#9d7bff", "Pop": "#5dc8ff", "Tropical": "#ffd23d", "Ranchera": "#5dff9b", "Folklore": "#d9a45d", "Tango": "#e0e0e0", "Reggaetón": "#3dffb4", "Electrónica": "#4dffea", "Infantil": "#ffb3d9" })
     function gcolor(g) { return gcolors[g] || Theme.soft }
 
     function opened() {
-        app.songs.show(["all", "fav", "chords", "duet", "wip"].indexOf(filter) >= 0 && (filter !== "chords" || rehearse) ? filter : "all", q.text)
+        app.songs.show(["all", "fav", "chords", "learn", "duet", "wip"].indexOf(filter) >= 0 && (filter !== "chords" && filter !== "learn" || rehearse) && (filter !== "wip" || app.wipCount) ? filter : "all", q.text)
         const r = app.songs.rowOf(ui.lastSong); grid.jump(r >= 0 ? r : 0); Nav.focus(gridBox, true); pick()
         app.setIdle(true)
     }
@@ -42,7 +42,7 @@ Page {
     Timer { id: listen; interval: 550; onTriggered: app.preview(p.sid) } // el pedacito suena si se queda un rato en el tema
     Connections { target: app.songs; function onCountChanged() { Qt.callLater(p.refill) } }
     Connections { target: app; function onSongReady(id) { if (id === p.sid) { p.d = null; settle.restart() } } }
-    function letter(c) { if (/[\wñáéíóú]/i.test(c)) { Nav.focus(q, true); q.text += c } }
+    function letter(c) { if (/[\wñáéíóú]/i.test(c)) { Nav.focus(q, true); q.append(c) } }
     function setGenre(g) { app.songs.setGenre(g); grid.jump(0); Qt.callLater(p.pick) }
     function input(a) {
         if (a === "x") { if (Nav.pad) ui.keyboard(q); else Nav.focus(q); return true }
@@ -113,7 +113,9 @@ Page {
             Btn { required property var modelData; size: 19; text: modelData[1]; on: p.filter === modelData[0]; onActivated: { app.songs.show(modelData[0], q.text); grid.jump(0); p.pick() } }
         }
         Item { width: Theme.px(14); height: 1 }
-        Spin { width: Theme.px(330); height: Theme.px(46); size: 19; value: app.songs.artistName; options: app.songs.artists; onPicked: v => { app.songs.setArtist(v); grid.jump(0); Qt.callLater(p.pick) } }
+        Btn { visible: app.songs.artists.length > 13; size: 19; icon: 0xE77B; on: app.songs.artistName !== ""; text: (app.songs.artists.find(x => x.v === app.songs.artistName) || { t: "Artista" }).t
+            onActivated: ui.dialog("Elegir", { heading: "¿Qué artista?", options: app.songs.artists, value: app.songs.artistName, reply: v => { if (v !== undefined) { app.songs.setArtist(v); grid.jump(0); Qt.callLater(p.pick) } } }) }
+        Spin { visible: app.songs.artists.length <= 13; width: Theme.px(330); height: Theme.px(46); size: 19; value: app.songs.artistName; options: app.songs.artists; onPicked: v => { app.songs.setArtist(v); grid.jump(0); Qt.callLater(p.pick) } }
         Spin { width: Theme.px(250); height: Theme.px(46); size: 19; value: app.songs.orderName; options: app.songs.sorts; onPicked: v => { app.songs.setOrder(v); grid.jump(0); Qt.callLater(p.pick) } }
     }
     T { anchors { right: side.right; verticalCenter: chips.verticalCenter } text: grid.count + (grid.count === 1 ? " tema" : " temas"); size: 21; color: Theme.soft }
@@ -223,6 +225,8 @@ Page {
                 Pill { visible: !!p.cur && p.cur.duet; text: "💞 Dueto" }
                 Pill { visible: !!p.cur && p.cur.favorite; text: "★ Favorita"; ink: Theme.gold }
                 Pill { visible: !!p.cur && p.cur.key !== 0; text: p.cur ? "Tono " + (p.cur.key > 0 ? "+" : "") + p.cur.key : "" }
+                Pill { visible: p.rehearse && !!p.cur && p.cur.state !== ""; text: p.cur ? ({ aprendiendo: "📖 Aprendiendo", casi: "👌 Casi lista", lista: "✅ Lista para tocar" })[p.cur.state] || "" : ""; ink: Theme.green }
+                Pill { visible: p.rehearse && !!p.cur && p.cur.practice !== ""; text: p.cur ? p.cur.practice : "" }
                 Pill { visible: p.rehearse && !!p.cur && p.cur.songKey !== ""; text: p.cur ? "En " + p.cur.songKey + (p.cur.bpm ? " · " + p.cur.bpm + " bpm" : "") : "" }
                 Pill { visible: p.rehearse && !!p.cur && (p.cur.chords === "web" || p.cur.chords === "audio"); text: p.cur && p.cur.chords === "web" ? "🎸 Cifrado" : "🎸 Acordes"; ink: Theme.cyan }
             }

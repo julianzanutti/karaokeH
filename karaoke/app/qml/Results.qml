@@ -24,19 +24,19 @@ Page {
         ScriptAction { script: { app.sfx(p.params.record ? "record" : "fanfare"); if (p.params.record || p.won || p.res.some(r => r.score >= 7000)) conf.burst(Theme.lite ? 30 : 160) } } }
     property int shownTick: Math.floor(grow * 34)
     onShownTickChanged: if (grow < 1) app.sfx("tick")
-    Timer { interval: 1000; repeat: true; running: p.queued && growA.running === false; onTriggered: if (--p.secs <= 0) { stop(); app.nextInQueue() } }
+    Timer { interval: 1000; repeat: true; running: p.queued && !growA.running && !ui.onStage && !app.takeObj.isPlaying; onTriggered: if (--p.secs <= 0) { stop(); app.nextInQueue() } }
 
     Column {
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: Theme.px(6) }
         spacing: Theme.px(4)
-        T { anchors.horizontalCenter: parent.horizontalCenter; text: (p.params.song.track || p.params.song.title) + " · " + p.params.song.artist; size: 28; color: Theme.soft }
+        T { anchors.horizontalCenter: parent.horizontalCenter; width: Math.min(implicitWidth, p.width - Theme.px(160)); text: (p.params.song.track || p.params.song.title) + " · " + p.params.song.artist; size: 28; color: Theme.soft }
         T { anchors.horizontalCenter: parent.horizontalCenter; title: true; size: 88; color: p.won ? p.res[p.best].color : Theme.text
             text: p.won ? "¡Gana " + p.res[p.best].name + "!" : p.mode === "versus" && p.tie ? "¡Empate!" : p.mode === "duo" ? app.verdict(p.team / 2) : p.res.length ? p.res[p.best].verdict : "" }
         T { visible: p.mode === "duo"; anchors.horizontalCenter: parent.horizontalCenter; text: "Juntos: " + Math.round(p.team * p.grow).toLocaleString(Qt.locale("es_AR"), "f", 0); title: true; size: 40; color: Theme.gold }
     }
     Row {
         anchors.centerIn: parent
-        anchors.verticalCenterOffset: Theme.px(p.mode === "duo" ? 50 : 24)
+        anchors.verticalCenterOffset: Theme.px(p.mode === "duo" ? 18 : -14)
         spacing: Theme.px(26)
         Repeater {
             model: p.res
@@ -51,7 +51,7 @@ Page {
                 Column {
                     anchors { fill: parent; margins: Theme.px(30); topMargin: Theme.px(38) }
                     spacing: Theme.px(6)
-                    T { anchors.horizontalCenter: parent.horizontalCenter; text: c.modelData.avatar + " " + c.modelData.name; title: true; size: 38; color: c.modelData.color }
+                    T { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: c.modelData.avatar + " " + c.modelData.name; title: true; size: 38; color: c.modelData.color }
                     T { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(c.modelData.score * p.grow).toLocaleString(Qt.locale("es_AR"), "f", 0); title: true; size: 104 }
                     Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: Theme.px(8)
                         Repeater { model: 5; Item { id: s; required property int index; readonly property real fill: Math.max(0, Math.min(1, c.modelData.stars * p.grow - index)); width: Theme.px(58); height: width
@@ -65,8 +65,10 @@ Page {
             }
         }
     }
+    Toma { sid: p.params.song.id; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(126) } }
+    function closed() { app.takeObj.stop_play() }
     Row {
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(44) }
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(34) }
         spacing: Theme.px(18)
         Btn { id: first; size: 30; primary: true; preferred: true; text: p.queued ? "Siguiente (" + p.secs + ")" : "Elegir otro tema"; onActivated: p.queued ? app.nextInQueue() : ui.go("Songs") }
         Btn { size: 30; text: "Otra vez"; icon: 0xE72C; onActivated: p.again() }

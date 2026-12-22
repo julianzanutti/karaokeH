@@ -72,14 +72,9 @@ def die_with_parent() -> None:
         return
 
     def watch() -> None:
-        while True:
-            time.sleep(2)
-            try:
-                os.kill(parent, 0)
-            except ProcessLookupError:
-                os._exit(0)
-            except PermissionError:
-                pass
+        while os.getppid() == parent:  # si la pantalla se cierra, el sistema le pasa sus hijos a otro
+            time.sleep(1)
+        os._exit(0)
 
     threading.Thread(target=watch, daemon=True, name="padre").start()
 

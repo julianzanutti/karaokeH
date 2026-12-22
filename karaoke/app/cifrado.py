@@ -10,17 +10,18 @@ from .musico import Chords
 
 
 def from_lyrics(ch: Chords, lines: list[dict], offset: float = 0.0) -> list[dict]:
-    """Renglones {kind, text, chords: [{col, n}]} como los de un cifrado, hechos con los tiempos."""
+    """Renglones {kind, text, t, chords: [{col, n}]} como los de un cifrado, hechos con los tiempos."""
     out: list[dict] = []
     parts = list(ch.sections)
     segs = [(s["t"] - offset, s["show"]) for s in ch.segs if s["n"] != "N"]
     prev = 0.0
     for ln in lines:
         while parts and parts[0][0] <= ln["start"] + 0.01:
-            out.append({"kind": "section", "text": parts.pop(0)[1], "chords": []})
-        loose = [n for t, n in segs if prev <= t < ln["start"] - 0.25]
+            t, name = parts.pop(0)
+            out.append({"kind": "section", "text": name, "t": t, "chords": []})
+        loose = [(t, n) for t, n in segs if prev <= t < ln["start"] - 0.25]
         if loose:  # lo que suena sin letra
-            out.append({"kind": "chords", "text": "", "chords": _spread([(0, n) for n in loose])})
+            out.append({"kind": "chords", "text": "", "t": loose[0][0], "chords": _spread([(0, n) for _, n in loose])})
         text, cols = "", []
         words = ln.get("words") or [{"w": ln["text"], "start": ln["start"], "end": ln["end"]}]
         for w in words:
@@ -31,12 +32,12 @@ def from_lyrics(ch: Chords, lines: list[dict], offset: float = 0.0) -> list[dict
             if ln["start"] - 0.25 <= t < ln["end"]:
                 put.append((max((c for s, c in cols if s <= t + 0.25), default=0), n))
         prev = max(prev, ln["end"])
-        out.append({"kind": "sung" if put else "lyric", "text": text.rstrip(), "chords": _spread(put)})
-    tail = [n for t, n in segs if t >= prev]
+        out.append({"kind": "sung" if put else "lyric", "text": text.rstrip(), "t": ln["start"], "chords": _spread(put)})
+    tail = [(t, n) for t, n in segs if t >= prev]
     for t, name in parts:
-        out.append({"kind": "section", "text": name, "chords": []})
+        out.append({"kind": "section", "text": name, "t": t, "chords": []})
     if tail:
-        out.append({"kind": "chords", "text": "", "chords": _spread([(0, n) for n in tail])})
+        out.append({"kind": "chords", "text": "", "t": tail[0][0], "chords": _spread([(0, n) for _, n in tail])})
     return out
 
 

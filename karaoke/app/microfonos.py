@@ -109,8 +109,9 @@ class Mics(QObject):
         if v >= 0:
             self.voices[key] = v
         else:
-            where = ("la Mac deje usarlo (Ajustes del Sistema → Privacidad y seguridad → Micrófono → KaraokeH)"
-                     if sys.platform == "darwin" else "Windows deje usarlo (Configuración → Privacidad → Micrófono)")
+            where = {"darwin": "la Mac deje usarlo (Ajustes del Sistema → Privacidad y seguridad → Micrófono → KaraokeH)",
+                     "linux": "sea la entrada elegida en Configuración → Sonido, sin otro programa usándolo"}.get(
+                sys.platform, "Windows deje usarlo (Configuración → Privacidad → Micrófono)")
             self.error = f"No se pudo abrir el micrófono. Fijate que esté conectado y que {where}."
 
     def _close(self, key: str) -> None:

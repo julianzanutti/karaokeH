@@ -17,7 +17,8 @@ Item {
     readonly property bool live: st.status === "playing" || st.status === "paused"
     readonly property bool lanesOn: pr.show_pitch && st.laneList.length > 0 && st.bars.segs.length > 0
     readonly property color hl: pr.highlight !== "player" ? pr.highlight : players.length === 1 ? players[0].color : Theme.accent
-    readonly property string face: ({ display: Theme.display, classic: Theme.win ? "Segoe UI" : "Helvetica Neue", rounded: "Trebuchet MS", serif: "Georgia" })[pr.lyrics_font] || Theme.display
+    readonly property string face: Theme.faces[pr.lyrics_font] || Theme.display
+    readonly property var tones: { const a = []; for (let k = -6; k <= 6; k++) a.push({ v: k, t: "Tono " + (k === 0 ? "original" : (k > 0 ? "+" + k + " más agudo" : k + " más grave")) }); return a }
     property bool navigable: false
     property int count: -1
     property bool mixing: false
@@ -66,8 +67,8 @@ Item {
     // ---------------------------------------------------------------- video enganchado al sonido
     function sync(hard) {
         if (!video.source.toString() || !video.seekable) return
-        const want = st.t + st.lyricsOffset, at = video.position / 1000, d = at - want, base = st.setupInfo.tempo || 1
-        if (st.status === "playing") {
+        const want = st.t + st.lyricsOffset, at = video.position / 1000, d = at - want, base = st.tempo
+        if (st.status === "playing" && want >= 0) { // antes de 0 es la cuenta: el video espera
             if (want > video.duration / 1000 - 0.2) return
             if (video.playbackState !== MediaPlayer.PlayingState) video.play()
             if (hard || Math.abs(d) > 0.5) { if (Date.now() - lastSeek > 700 || hard) { lastSeek = Date.now(); video.position = want * 1000 } }
@@ -82,6 +83,7 @@ Item {
         function onFeed(i, y, q, k, t, gold) { const l = laneRep.itemAt(i); if (!l) return; l.voice(y, q, k, t); if (gold && !Theme.lite) { const p = l.mapToItem(sv, l.headX, l.yOf(y)); sparks.burst(6, p.x, p.y) } }
         function onRated(k, key, label, combo) { sv.rate(k, key, label, combo) }
         function onTurn(o) { banner.show(o) }
+        function onNextUp(q) { app.toast("Después" + (q.who ? " canta " + q.who : " viene") + ": " + q.title) }
     }
     Backdrop { anchors.fill: parent; running: sv.visible && !video.hasVideo && sv.pr.bg_animated; visible: !vout.visible; tintA: sv.players.length ? sv.players[0].color : Theme.accent; tintB: sv.players.length > 1 ? sv.players[1].color : "#5b3dff" }
     MediaPlayer { id: video; source: sv.visible ? sv.st.video : ""; videoOutput: vout; onErrorOccurred: (e, s) => console.warn("video:", s) }
@@ -134,7 +136,7 @@ Item {
         Repeater {
             id: laneRep
             model: sv.st.laneList
-            Lane { required property var modelData; info: modelData; bars: sv.st.bars; colors: sv.players.map(p => p.color); t: sv.st.t; width: laneBox.width; height: (laneBox.height - laneBox.spacing * (laneRep.count - 1)) / laneRep.count }
+            Lane { required property var modelData; info: modelData; bars: sv.st.bars; colors: sv.players.map(p => p.color); t: sv.st.t + sv.st.lyricsOffset; width: laneBox.width; height: (laneBox.height - laneBox.spacing * (laneRep.count - 1)) / laneRep.count }
         }
     }
 
@@ -145,7 +147,7 @@ Item {
         readonly property real k: sv.pr.lyrics_size * (sv.practicing ? 0.72 : 1)
         width: parent.width - Theme.px(160)
         anchors.horizontalCenter: parent.horizontalCenter
-        y: sv.practicing ? parent.height - height - Theme.px(70) : sv.pr.lyrics_position === "center" ? (sv.lanesOn ? laneBox.y + laneBox.height + (parent.height - laneBox.y - laneBox.height - height) / 2 : (parent.height - height) / 2) : parent.height - height - Theme.px(96)
+        y: sv.practicing ? parent.height - height - Theme.px(104) : sv.pr.lyrics_position === "center" ? (sv.lanesOn ? laneBox.y + laneBox.height + (parent.height - laneBox.y - laneBox.height - height) / 2 : (parent.height - height) / 2) : parent.height - height - Theme.px(96)
         spacing: Theme.px(18)
         Row { // cuenta regresiva después de un silencio largo
             id: dots
@@ -163,16 +165,19 @@ Item {
     Practice { id: prac; anchors.fill: parent; visible: sv.live && sv.chordsOn }
 
     // ---------------------------------------------------------------- barra de tiempo y ayuda
+    Mapa { visible: sv.live && sv.practicing; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
     Item {
-        visible: sv.live
+        visible: sv.live && !sv.practicing
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: Theme.px(8)
+        height: Theme.px(bh.hovered ? 18 : 8)
+        HoverHandler { id: bh; margin: Theme.px(14); cursorShape: Qt.PointingHandCursor }
+        TapHandler { margin: Theme.px(14); onTapped: e => sv.st.seekTo(sv.st.duration * Math.max(0, Math.min(1, e.position.x / parent.width))) }
         Rectangle { anchors.fill: parent; color: "#30ffffff" }
         Repeater { model: sv.multi ? sv.lines : []; Rectangle { required property var modelData; x: parent.width * modelData.start / Math.max(1, sv.st.duration); width: Math.max(2, parent.width * (modelData.end - modelData.start) / Math.max(1, sv.st.duration)); height: parent.height; color: modelData.color || "white"; opacity: 0.6 } }
         Rectangle { height: parent.height; width: parent.width * Math.min(1, (sv.st.t + sv.st.lyricsOffset) / Math.max(1, sv.st.duration)); color: sv.multi ? "#d0ffffff" : sv.hl }
         Rectangle { visible: sv.st.loopA >= 0; x: parent.width * sv.st.loopA / Math.max(1, sv.st.duration); width: sv.st.loopB > 0 ? parent.width * (sv.st.loopB - sv.st.loopA) / Math.max(1, sv.st.duration) : Theme.px(4); y: -Theme.px(6); height: parent.height + Theme.px(6); color: Qt.alpha(Theme.green, 0.7) }
     }
-    Hints { visible: sv.live && sv.pr.show_keys && !sv.paused; opacity: 0.75; size: 18; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(24) } items: sv.practicing ? [["back", "Pausa"], ["lr", "5 s"], ["lb", ""], ["rb", "Parte"], ["lt", "Marcar A / B"], ["rt", "Repetir la parte"], ["x", "Cifrado"], ["y", "Mezcla"]]
+    Hints { visible: sv.live && sv.pr.show_keys && !sv.paused; opacity: 0.75; size: 18; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.px(sv.practicing ? 56 : 24) } items: sv.practicing ? [["back", "Pausa"], ["lr", "5 s"], ["lb", ""], ["rb", "Parte"], ["lt", "Marcar A / B"], ["rt", "Repetir la parte"], ["x", "Cifrado"], ["y", "Mezcla"]]
         : [["back", "Pausa"], ["lr", "5 s"], ["ud", "Voz guía"], ["y", "Mezcla"], ["lt", ""], ["rt", "Corregir la letra"]] }
 
     // ---------------------------------------------------------------- carteles
@@ -224,7 +229,7 @@ Item {
 
     // ---------------------------------------------------------------- cargando y 3, 2, 1
     Rectangle {
-        anchors.fill: parent; visible: (sv.st.status === "loading" || sv.st.status === "count") && !sv.st.loopCounting; color: "#a00b0711"
+        anchors.fill: parent; visible: (sv.st.status === "loading" || sv.st.status === "count"); color: "#a00b0711"
         Column {
             anchors.centerIn: parent; spacing: Theme.px(26); width: parent.width * 0.8
             Row { anchors.horizontalCenter: parent.horizontalCenter; spacing: Theme.px(40); Repeater { model: sv.players; T { required property var modelData; text: modelData.avatar + " " + modelData.name; title: true; size: 50; color: modelData.color } } }
@@ -237,31 +242,44 @@ Item {
         }
     }
 
-    // cuenta antes de cada vuelta de la parte que se repite: solo el número, sin tapar los acordes
-    T { visible: sv.st.status === "count" && sv.st.loopCounting && sv.count > 0; anchors { right: parent.right; bottom: parent.bottom; rightMargin: Theme.px(70); bottomMargin: Theme.px(90) }
-        text: sv.count; title: true; size: 150; color: Theme.gold; style: Text.Outline; styleColor: "#a0000000" }
+    // la cuenta de compás (al empezar y en cada vuelta): solo el número, sin tapar los acordes
+    T { visible: sv.live && sv.st.counting > 0; anchors { right: parent.right; bottom: parent.bottom; rightMargin: Theme.px(70); bottomMargin: Theme.px(90) }
+        text: sv.st.counting; title: true; size: 150; color: Theme.gold; style: Text.Outline; styleColor: "#a0000000" }
 
     // ---------------------------------------------------------------- pausa
     Rectangle {
         anchors.fill: parent; visible: sv.paused && !sv.mixing; color: "#b8060309"
         MouseArea { anchors.fill: parent; hoverEnabled: true }
-        Column {
+        Row {
             anchors { left: parent.left; leftMargin: Theme.px(130); verticalCenter: parent.verticalCenter }
-            spacing: Theme.px(sv.practicing ? 11 : 16); width: Theme.px(620)
-            T { text: "Pausa"; title: true; size: sv.practicing ? 80 : 110 }
+            spacing: Theme.px(60)
             component Opt: Btn { width: parent.width; size: 31 }
-            Opt { id: resume; text: "Seguir"; icon: 0xE768; primary: true; preferred: true; onActivated: sv.st.control("resume") }
-            Opt { text: "Empezar de nuevo"; icon: 0xE72C; onActivated: sv.st.control("restart") }
-            Opt { text: sv.practicing ? "Mezcla" : "Mezcla y voz"; icon: 0xE767; onActivated: sv.openMix() }
-            Spin { visible: sv.practicing; width: parent.width; size: 27; value: sv.st.setupInfo.tempo || 1; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: "Velocidad " + (t === 100 ? "normal" : t + " %") }); return a } onPicked: v => sv.st.control("tempo", v) }
-            Opt { visible: sv.practicing; text: sv.st.metroOn ? "Apagar el metrónomo" : "Prender el metrónomo"; icon: 0xE916; onActivated: sv.st.control("metro") }
-            Opt { visible: sv.practicing; text: sv.st.loopB > 0 ? "Dejar de repetir" : "Repetir esta parte"; icon: 0xE8EE; onActivated: { if (sv.st.loopB > 0) sv.st.control("loop_clear"); else sv.st.control("loop_section"); sv.st.control("resume") } }
-            Opt { visible: app.appMode === "ensayo"; text: "Practicar una parte…"; icon: 0xE8EE; onActivated: ui.dialog("Practicar") }
-            Opt { visible: sv.chordsOn && !!sv.st.chordView.ok || sv.practicing && (sv.st.chordView.beats || []).length > 0; text: "Corregir acordes y compás…"; icon: 0xE70F; onActivated: ui.dialog("Corregir") }
-            Opt { visible: sv.chordsOn && (sv.st.chordView.sheet || []).length > 0; text: prac.showSheet ? "Ver los acordes" : "Ver el cifrado completo"; icon: 0xE8A5; onActivated: { prac.showSheet = !prac.showSheet; sv.st.control("resume") } }
-            Spin { visible: !sv.practicing; width: parent.width; size: 27; options: [{ v: 0, t: "Letra " + (sv.st.lyricsOffset > 0 ? "+" : "") + sv.st.lyricsOffset.toFixed(1) + " s" }]; arrow: d => { if (d !== "left" && d !== "right") return false; app.sfx("tick"); sv.st.control("offset", d === "right" ? 0.1 : -0.1); return true } }
-            Opt { visible: !sv.practicing; text: "Terminar y ver el puntaje"; icon: 0xE893; onActivated: sv.st.control("skip") }
-            Opt { text: "Salir del tema"; icon: 0xE711; onActivated: sv.st.quit() }
+            Column {
+                spacing: Theme.px(16); width: Theme.px(620)
+                T { text: "Pausa"; title: true; size: 110 }
+                Opt { id: resume; text: "Seguir"; icon: 0xE768; primary: true; preferred: true; onActivated: sv.st.control("resume") }
+                Opt { text: "Empezar de nuevo"; icon: 0xE72C; onActivated: sv.st.control("restart") }
+                Opt { text: sv.practicing ? "Mezcla" : "Mezcla y voz"; icon: 0xE767; onActivated: sv.openMix() }
+                Spin { visible: !sv.practicing; width: parent.width; size: 27; options: [{ v: 0, t: "Letra " + (sv.st.lyricsOffset > 0 ? "+" : "") + sv.st.lyricsOffset.toFixed(1) + " s" }]; arrow: d => { if (d !== "left" && d !== "right") return false; app.sfx("tick"); sv.st.control("offset", d === "right" ? 0.1 : -0.1); return true } }
+                Spin { visible: !sv.practicing; width: parent.width; size: 27; value: sv.st.toneKey; options: sv.tones; onPicked: v => sv.st.control("key", v) }
+                Opt { visible: !sv.practicing; text: "Terminar y ver el puntaje"; icon: 0xE893; onActivated: sv.st.control("skip") }
+                Opt { text: "Salir del tema"; icon: 0xE711; onActivated: sv.st.quit() }
+            }
+            Column { // lo de ensayar, aparte
+                visible: app.appMode === "ensayo"
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.px(16); width: Theme.px(620)
+                Spin { visible: sv.practicing; width: parent.width; size: 27; value: sv.st.toneKey; options: sv.tones; onPicked: v => sv.st.control("key", v) }
+                Spin { width: parent.width; size: 27; value: sv.st.tempo; options: { const a = []; for (let t = 50; t <= 130; t += 5) a.push({ v: t / 100, t: "Velocidad " + (t === 100 ? "normal" : t + " %") }); return a } onPicked: v => sv.st.control("tempo", v) }
+                Opt { text: sv.st.metroOn ? "Apagar el metrónomo" : "Prender el metrónomo"; icon: 0xE916; onActivated: sv.st.control("metro") }
+                Opt { text: sv.st.loopB > 0 ? "Dejar de repetir" : "Repetir esta parte"; icon: 0xE8EE; onActivated: { if (sv.st.loopB > 0) sv.st.control("loop_clear"); else sv.st.control("loop_section"); sv.st.control("resume") } }
+                Opt { text: "Practicar una parte…"; icon: 0xE8EE; onActivated: ui.dialog("Practicar") }
+                Opt { visible: sv.chordsOn && (sv.st.chordView.sheet || []).length > 0; text: prac.showSheet ? "Ver los acordes" : "Ver el cifrado completo"; icon: 0xE8A5; onActivated: { prac.showSheet = !prac.showSheet; sv.st.control("resume") } }
+                Opt { visible: sv.chordsOn && !!sv.st.chordView.ok || sv.practicing && (sv.st.chordView.beats || []).length > 0; text: "Corregir acordes y compás…"; icon: 0xE70F; onActivated: ui.dialog("Corregir") }
+                Row { visible: sv.practicing; width: parent.width; spacing: Theme.px(12)
+                    Btn { width: (parent.width - parent.spacing) / 2; size: 26; icon: 0xE720; text: "Afinador"; onActivated: ui.dialog("Afinador", { instrument: sv.st.instrument, cents: (sv.st.chordView.cents || 0) + sv.st.toneCents }) }
+                    Btn { width: (parent.width - parent.spacing) / 2; size: 26; text: "Escala"; enabled: !!(sv.st.chordView.scale || {}).name; onActivated: ui.dialog("Escala", { instrument: sv.st.instrument, scale: sv.st.chordView.scale }) } }
+            }
         }
     }
     // ---------------------------------------------------------------- mezcla
@@ -288,10 +306,11 @@ Item {
             Row { spacing: Theme.px(12)
                 Spin { width: Theme.px(300); size: 22; value: sv.pr.mix_format || "mp3"; options: [{ v: "mp3", t: "MP3" }, { v: "mp3_320", t: "MP3 a 320" }, { v: "wav", t: "WAV" }, { v: "flac", t: "FLAC" }, { v: "m4a", t: "M4A" }, { v: "ogg", t: "OGG" }]; onPicked: v => app.setPref("mix_format", v) }
                 Btn { text: "Carpeta"; icon: 0xE838; size: 22; onActivated: app.openOut("mix") } }
-            Btn { text: "Guardar esta mezcla"; icon: 0xE74E; size: 24; onActivated: app.exportMix(sv.st.songInfo.id, sv.st.setupInfo.key || 0, sv.st.setupInfo.tempo || 1) }
+            Btn { text: "Guardar esta mezcla"; icon: 0xE74E; size: 24; onActivated: app.exportMix(sv.st.songInfo.id, sv.st.toneKey, sv.st.tempo, sv.st.toneCents) }
             Hints { items: [["lr", "Ajustar"], ["back", "Cerrar"]] }
         }
     }
+    Rectangle { visible: sv.live && sv.practicing && app.takeObj.recording; x: Theme.px(56); y: Theme.px(106); width: rec.implicitWidth + Theme.px(30); height: Theme.px(36); radius: height / 2; color: "#c0d03030"; T { id: rec; anchors.centerIn: parent; text: "● Grabando"; size: 18 } }
     HoverHandler { id: hov; onPointChanged: { hide.restart(); sv.mouse = true } }
     property bool mouse: false
     Timer { id: hide; interval: 2200; onTriggered: sv.mouse = false }

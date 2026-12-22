@@ -146,9 +146,9 @@ def test_localfile_import_reads_tags_and_name(tmp_path):
 
 
 def test_variants_key_and_tempo(tmp_path):
-    from karaoke.variants import make_variant, normalize, variant_name
+    from karaoke.variants import drop, make_variant, normalize, variant_name
 
-    assert normalize(9, 2) == (6, 1.3) and normalize(-2.4, 0.93) == (-2, 0.95)
+    assert normalize(9, 2) == (6, 1.3) and normalize(-2.4, 0.934) == (-2, 0.93)
     assert variant_name(-2, 0.95) == "v_k-2_t95"
     stems = tmp_path / "stems"
     stems.mkdir()
@@ -157,14 +157,13 @@ def test_variants_key_and_tempo(tmp_path):
                         str(stems / f"{name}.flac")], check=True)
     assert make_variant(stems, 0, 1) == "stems"
     rel = make_variant(stems, 2, 1)
-    assert rel == "stems/v_k+2_t100" and len(list((tmp_path / rel).glob("*.flac"))) == 4
+    assert rel.startswith("stems/v_k+2_t100.") and len(list((tmp_path / rel).glob("*.flac"))) == 4
     rel2 = make_variant(stems, 0, 0.8)  # más lento: dura más
     import soundfile as sf
 
     assert sf.info(str(tmp_path / rel2 / "vocals.flac")).duration > 2.3
-    for k in (1, 3, 4):
-        make_variant(stems, k, 1)
-    assert len([p for p in stems.iterdir() if p.is_dir()]) == 3  # se guardan las últimas 3
+    assert make_variant(stems, 2, 1, only=["bass"]) != rel  # cada pedido en su carpeta: la borra quien la pidió
+    assert drop(stems) == 3 and len(list(stems.iterdir())) == 4  # quedan las pistas y nada más
 
 
 def test_phone_mic_relay(client):

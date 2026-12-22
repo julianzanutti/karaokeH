@@ -19,14 +19,14 @@ elif command -v apt >/dev/null; then  # Ubuntu, Mint, Debian, Pop!_OS...
   echo "sudo apt install libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-randr0" \
     "libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1 libsm6" \
     "libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1 libopengl0 libglib2.0-0 libdbus-1-3" \
-    "libfontconfig1 libpulse0 libva2 libva-drm2 libva-x11-2 libdrm2 libxrandr2 libxext6 fonts-noto-color-emoji"
+    "libfontconfig1 libpulse0 libva2 libva-drm2 libva-x11-2 libdrm2 libxrandr2 libxext6 libgssapi-krb5-2 fonts-noto-color-emoji"
 elif command -v dnf >/dev/null; then  # Fedora, Nobara...
   echo "sudo dnf install xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11" \
     "libX11-xcb libSM libwayland-client libwayland-cursor libwayland-egl libglvnd-egl libglvnd-glx libglvnd-opengl" \
-    "mesa-dri-drivers glib2 dbus-libs fontconfig pulseaudio-libs libva libdrm libXrandr libXext google-noto-color-emoji-fonts"
+    "mesa-dri-drivers glib2 dbus-libs fontconfig pulseaudio-libs libva libdrm libXrandr libXext krb5-libs google-noto-color-emoji-fonts"
 elif command -v pacman >/dev/null; then  # Arch, Manjaro, EndeavourOS...
   echo "sudo pacman -S --needed xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil" \
-    "libxkbcommon-x11 libsm wayland libglvnd mesa glib2 dbus fontconfig libpulse libva libdrm libxrandr libxext noto-fonts-emoji"
+    "libxkbcommon-x11 libsm wayland libglvnd mesa glib2 dbus fontconfig libpulse libva libdrm libxrandr libxext krb5 noto-fonts-emoji"
 else
   echo "(tu distribución no está en la lista: hacen falta libxcb-cursor, libxkbcommon-x11, EGL/OpenGL, libva y libpulse)"
 fi

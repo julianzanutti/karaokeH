@@ -87,6 +87,8 @@ UV_CACHE_DIR="$WORK/cache" "$UV" pip install --python "$PY" --break-system-packa
 QT="$LIB/site-packages/PySide6"  # el navegador que trae Qt es casi la mitad de lo que pesa, y no se usa
 rm -rf "$QT"/QtWebEngine* "$QT"/Qt/lib/libQt6WebEngine* "$QT"/Qt/libexec/QtWebEngineProcess "$QT"/Qt/resources/qtwebengine* \
        "$QT"/Qt/resources/v8_context* "$QT"/Qt/translations/qtwebengine_locales "$QT"/Qt/qml/QtWebEngine
+faltan=$(bash "$APP/paquetes.sh" --faltan)  # todas juntas: el import de abajo se frena en la primera
+[ -z "$faltan" ] || { echo "Bibliotecas del sistema que no están (ver paquetes.sh):"; echo "$faltan"; exit 1; }
 "$PY" - <<'EOF'
 import ctranslate2, faster_whisper, imageio_ffmpeg, numpy, sdl2, soundfile, soxr, yt_dlp
 from PySide6 import QtDBus, QtMultimedia, QtQuick, QtWebSockets, QtWidgets

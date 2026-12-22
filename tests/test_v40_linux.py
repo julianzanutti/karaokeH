@@ -365,6 +365,9 @@ def test_readme_asks_for_the_same_packages_as_the_script():
     readme = (LINUX / "LEEME.txt").read_text("utf-8")
     assert [c.split()[1] for c in cmds] == ["apt", "dnf", "pacman"]
     assert all(c in readme for c in cmds)
+    # el reproductor de video de Qt no abre sin libva: se pide en todas, y --faltan lo mira
+    assert all(re.search(r" libva2? ", c) and re.search(r" libdrm2? ", c) for c in cmds)
+    assert "plugins/multimedia/libffmpeg" in script
     assert "en prueba" in readme.splitlines()[0]
 
 
